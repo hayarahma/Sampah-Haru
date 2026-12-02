@@ -8,7 +8,12 @@
     "server": "node server/index.js",
     "dev:all": "concurrently \"npm run server\" \"npm run dev\"",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "worker:test": "node scripts/test-worker.mjs",
+    "data:export": "node scripts/export-legacy-data.mjs",
+    "worker:dev": "wrangler dev --config wrangler.api.toml --local",
+    "worker:deploy": "wrangler deploy --config wrangler.api.toml",
+    "pages:deploy": "wrangler pages deploy dist --project-name sampaharu-web"
   },
   "dependencies": {
     "cors": "^2.8.5",

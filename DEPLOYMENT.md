@@ -1,186 +1,199 @@
-# Panduan Deployment Sampaharu Coffee
+# Panduan Deployment Sampaharu Coffee SaaS
 
-Status: **persiapan selesai, belum melakukan deployment atau upload ke layanan eksternal.**
-
-## Arsitektur yang disiapkan
+Arsitektur final:
 
 ```text
-Browser / pelanggan
-        │
-        ▼
-Cloudflare Pages  →  React + Vite + TypeScript  →  folder dist/
-        │
-        │ VITE_API_URL=https://<api-render>/api
-        ▼
-Render Web Service →  Node.js + Express + SQLite →  disk persisten /data
+Browser
+  │  https://domain-customer
+  ▼
+Cloudflare Pages  →  React + Vite (dist/)
+  │  VITE_API_URL=https://domain-worker/api
+  ▼
+Cloudflare Worker →  D1 (tenant_id) + R2 (gambar) + Secrets
 ```
 
-## File konfigurasi yang ditambahkan
+Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db` tetap dipakai sebagai sumber data lama dan dibaca read-only oleh skrip export.
+
+## 1. Pemeriksaan lokal yang sudah dilakukan
+
+- `npm run build` — build frontend tanpa mengubah UI/UX.
+- `npm run worker:test` — 56 pemeriksaan terhadap Worker API:
+  - 21 endpoint lama;
+  - checkout, pembayaran dummy, potong stok otomatis, resep;
+  - CRUD produk, stok, PO, reseller, halaman, dan pengaturan;
+  - login Owner, sesi, dan pencabutan token;
+  - isolasi dua tenant;
+  - unggah dan baca aset R2.
+- `node scripts/export-legacy-data.mjs` — export 9 tabel lama ke `import/sampaharu-data.sql` tanpa menimpa database sumber.
+- Migration + seed + import divalidasi di SQLite sementara: 15 tabel, 11 index, `foreign_key_check = 0`.
+
+## 2. File penting
 
 | File | Fungsi |
 | --- | --- |
-| `render.yaml` | Blueprint Render untuk web service Express + persistent disk `/data` |
-| `wrangler.toml` | Menentukan output Cloudflare Pages `./dist` |
-| `public/_redirects` | Fallback SPA agar `/status`, `/owner/transactions`, dll. tidak 404 saat dibuka langsung |
-| `.gitignore` | Mencegah `.env`, database SQLite, `node_modules`, dan `dist` ikut ke Git |
-| `.env.example` | Contoh variabel lingkungan tanpa nilai rahasia |
+| `migrations/0001_initial_schema.sql` | Schema D1 multi-tenant: 15 tabel, 11 index. |
+| `seed/tenant-sampaharu.sql` | Seed tenant pertama dan `tenant_settings`. Terpisah dari migration. |
+| `import/sampaharu-data.sql` | Data lama Sampaharu dengan `tenant_id='sampaharu'` di 9 tabel. |
+| `src/worker/index.js` | Worker API dengan 21 endpoint lama + aset R2 + logout. |
+| `src/worker/*.js` | Helper D1, auth Web Crypto, mapping respons lama, bootstrap, dan R2. |
+| `wrangler.api.toml` | Konfigurasi Worker: binding `DB`, binding `ASSETS`, `migrations_dir`. |
+| `wrangler.toml` | Konfigurasi output Cloudflare Pages. |
+| `scripts/create-owner.mjs` | Membuat user Owner dan `tenant_members` tanpa menampilkan kata sandi. |
+| `scripts/create-tenant.mjs` | Membuat tenant baru beserta akun Owner dan data awal. |
+| `scripts/test-worker.mjs` | Pengujian Worker dengan SQLite in-memory. |
 
-## Perubahan kode yang dilakukan
+## 3. Tindakan yang perlu Anda lakukan di akun Cloudflare
 
-### Backend `server/index.js`
+Semua perintah di bawah dijalankan dari folder project. Jika Wrangler belum terhubung ke akun Anda, jalankan lebih dulu:
 
-- Path database bisa diatur lewat `DATA_DIR` dan `DATABASE_FILE`.
-- Render akan memakai `/data/sampaharu.db`; lokal tetap memakai `server/data/sampaharu.db`.
-- Server listen di `0.0.0.0` agar bisa diakses Render.
-- CORS bisa dibatasi lewat `CORS_ORIGIN`.
-- Login Owner ditambahkan: `POST /api/owner/login`.
-- Token Owner berlaku 12 jam dan diverifikasi di `GET /api/owner/session`.
-- Endpoint Owner sekarang dilindungi bearer token.
-- `/api/bootstrap` sekarang hanya mengirim data publik: produk, teks halaman, pengaturan tampilan, dan nomor WhatsApp.
-- `/api/owner/bootstrap` mengirim data lengkap: transaksi, stok, resep, PO, dan reseller.
-- `GET /api/health` menampilkan `demoOwner` untuk menandai mode demo.
+```bash
+npx wrangler login
+```
 
-### Frontend
+### 3.1 Buat database D1 dan bucket R2
 
-- `src/context/AppContext.tsx` menyimpan token Owner di localStorage dan mengirim header `Authorization` ke API.
-- `src/pages/OwnerLoginPage.tsx` sekarang benar-benar memanggil API login.
-- `src/components/OwnerLayout.tsx` melindungi semua halaman `/owner` dan menyediakan tombol keluar.
+```bash
+npx wrangler d1 create sampaharu-db
+npx wrangler r2 bucket create sampaharu-assets
+```
 
-## Cara menyimpan kode ke GitHub dengan aman
+Salin `database_id` yang diberikan Cloudflare ke `wrangler.api.toml` pada baris:
 
-1. Pastikan berada di folder project:
+```toml
+database_id = "<ID_ASLI_DARI_CLOUDFLARE>"
+```
 
-   ```bash
-   cd "/Users/mymac/Documents/Default Project/sampaharu-web"
-   ```
+Jangan mengisi nilai palsu. Sebelum diisi, jalankan migration dan deployment remote tidak akan benar.
 
-2. Inisialisasi Git jika belum ada:
+### 3.2 Isi secret
 
-   ```bash
-   git init
-   ```
+```bash
+npx wrangler secret put OWNER_SESSION_SECRET --config wrangler.api.toml
+npx wrangler secret put WEBHOOK_TOKEN --config wrangler.api.toml
+```
 
-3. Cek file yang akan ikut commit:
+Jangan mengetik secret tersebut ke file `.env`, `wrangler.toml`, atau source code.
 
-   ```bash
-   git status
-   ```
+### 3.3 Jalankan migration
 
-4. Pastikan **tidak ada** `.env`, `server/data/`, `*.db`, `*.db-shm`, atau `*.db-wal` dalam daftar tersebut.
+Lokal:
 
-5. Tambahkan dan commit:
+```bash
+npx wrangler d1 migrations apply sampaharu-db --local --config wrangler.api.toml
+```
 
-   ```bash
-   git add .
-   git commit -m "Prepare Sampaharu for Render and Cloudflare Pages"
-   ```
+Remote:
 
-`.gitignore` sudah disiapkan untuk mencegah file rahasia dan database lokal masuk ke Git.
+```bash
+npx wrangler d1 migrations apply sampaharu-db --remote --config wrangler.api.toml
+```
 
-## Deployment backend di Render
+### 3.4 Isi tenant pertama dan data lama
 
-Blueprint `render.yaml` sudah disiapkan.
+```bash
+npx wrangler d1 execute sampaharu-db --config wrangler.api.toml \
+  --file seed/tenant-sampaharu.sql --remote
 
-1. Buat repository GitHub dari folder project ini.
-2. Di Render, pilih **New → Blueprint** dan hubungkan repository tersebut.
-3. Pilih compute plan **berbayar**. Persistent disk tidak tersedia di plan Free.
-4. Saat Render meminta nilai rahasia, isi:
-   - `CORS_ORIGIN` → URL Cloudflare Pages, misalnya `https://sampaharu-web.pages.dev`
-   - `OWNER_PASSWORD` → kata sandi Owner yang kuat
-   - `OWNER_SESSION_SECRET` → bisa memakai nilai yang di-generate Render
-   - `WEBHOOK_TOKEN` → token untuk webhook pembayaran
-5. Setelah deploy, cek:
+npx wrangler d1 execute sampaharu-db --config wrangler.api.toml \
+  --file import/sampaharu-data.sql --remote
+```
 
-   ```text
-   https://<api-render>/api/health
-   ```
+`import/sampaharu-data.sql` memakai `INSERT OR REPLACE`. Jalankan hanya setelah Anda menyetujui penimpaan baris dengan `tenant_id='sampaharu'` di D1. Database SQLite lokal tidak berubah.
 
-  Respons harus memiliki `"ok": true`.
+### 3.5 Buat akun Owner
 
-6. Database tersimpan di:
+```bash
+node scripts/create-owner.mjs sampaharu owner@sampaharu.co
+```
 
-   ```text
-   /data/sampaharu.db
-   ```
+Kata sandi diminta secara interaktif, minimal 12 karakter, dan hanya disimpan sebagai hash PBKDF2 di D1. Tambahkan `--local` untuk D1 lokal atau `--reset-password` jika memang ingin mengganti password akun yang sudah ada.
 
-   File ini berada di persistent disk Render, sehingga tidak hilang saat restart atau deploy ulang.
+### 3.6 Deploy Worker
 
-> Jika tidak memakai Blueprint, buat Web Service manual dengan build command `npm install`, start command `node server/index.js`, health check `/api/health`, NODE_VERSION `22.23.4`, dan disk mount path `/data`.
+```bash
+npm run worker:deploy
+```
 
-## Deployment frontend di Cloudflare Pages
+Cek:
 
-1. Hubungkan repository yang sama ke Cloudflare Pages.
-2. Isi konfigurasi build:
+```text
+https://<domain-worker>/api/health
+```
 
-   | Field | Nilai |
-   | --- | --- |
-   | Framework preset | React (Vite) |
-   | Root directory | `sampaharu-web` jika repo root berada di atasnya; kosongkan jika repo root adalah folder project |
-   | Build command | `npm run build` |
-   | Build output | `dist` |
+Respons harus memuat `"ok": true` dan `"database": "D1"`.
 
-3. Tambahkan environment variable saat build:
+### 3.7 Build dan deploy frontend
 
-   ```text
-   VITE_API_URL=https://<api-render>/api
-   ```
+Sebelum build, set variabel lingkungan build:
 
-   Prefix `/api` wajib ada karena endpoint backend berada di bawah `/api`.
+```text
+VITE_API_URL=https://<domain-worker>/api
+CORS_ORIGIN=https://<domain-frontend>
+```
 
-4. Deploy.
-
-5. Uji halaman langsung:
-
-   ```text
-   /status
-   /pesanan
-   /owner/login
-   /owner/transactions
-   ```
-
-   `public/_redirects` memastikan halaman-halaman tersebut tetap dibuka oleh React Router.
-
-Alternatif tanpa Git integration:
+Lalu:
 
 ```bash
 npm run build
-npx wrangler pages deploy dist --project-name sampaharu-web
+npm run pages:deploy
 ```
 
-Environment variable `VITE_API_URL` tetap harus diset sebelum build.
+Atau hubungkan repository ke Cloudflare Pages dengan build command `npm run build` dan output `dist`.
 
-## Login Owner
+`VITE_API_URL` wajib berakhir dengan `/api`.
 
-- Lokal tanpa `OWNER_PASSWORD`: mode demo, kata sandi apa pun diterima.
-- Production: `OWNER_PASSWORD` wajib diisi.
-- Jika ingin sengaja membuka mode demo di production, set `ALLOW_DEMO_OWNER=true`. Tidak disarankan untuk pelanggan sungguhan.
-- Token Owner tersimpan di browser dengan kunci `sampaharu.owner-token.v1`.
-- Tombol **Keluar dari Owner** menghapus token dan memuat ulang data publik.
+## 4. Multi-tenant
 
-## Keamanan
+Tenant ditentukan oleh Worker dari:
 
-Sudah dilakukan:
+1. `custom_domain` yang terdaftar di tabel `tenants`;
+2. subdomain platform, misalnya `kopi-ayu.sampaharu.app` saat `PLATFORM_DOMAIN="sampaharu.app"`;
+3. `DEFAULT_TENANT_ID` sebagai fallback.
 
-- `.env` dan database lokal tidak ikut ke Git.
-- Endpoint tulis Owner memerlukan token.
-- Data Owner tidak dikirim lewat `/api/bootstrap` publik.
-- CORS bisa dibatasi ke domain Cloudflare Pages.
-- Secret disimpan di environment server, bukan di variabel `VITE_*`.
+`tenant_id` dari body, query, atau header client tidak dipercaya.
 
-Masih perlu diperhatikan sebelum pelanggan sungguhan:
+Membuat tenant baru:
 
-- Endpoint `GET /api/orders/:id/status` masih dapat diakses jika seseorang mengetahui ID pesanan. Untuk produksi penuh, pertimbangkan token pesanan atau kode unik yang dikirim ke pelanggan.
-- Payment gateway masih dummy. Webhook baru memiliki placeholder token.
-- Simpan backup `/data/sampaharu.db` secara berkala dari Render Dashboard atau Wrangler/Render shell sesuai kebutuhan.
+```bash
+node scripts/create-tenant.mjs kopi-ayu "Kopi Ayu" owner@kopiayu.co \
+  --domain=kopiayu.example.com --whatsapp=081234567890
+```
 
-## Checklist sebelum go-live
+Script ini membuat tenant, `tenant_settings`, akun Owner, menu, bahan, resep, teks halaman, dan pengaturan fleksibel. Data transaksi tidak disalin dari tenant lain.
 
-- [ ] GitHub repository hanya berisi source code, bukan `.env` atau database.
-- [ ] Render berjalan dengan disk `/data`.
-- [ ] `/api/health` mengembalikan `ok: true`.
-- [ ] `CORS_ORIGIN` sesuai URL Pages production.
-- [ ] `OWNER_PASSWORD` dan `OWNER_SESSION_SECRET` sudah diisi.
-- [ ] Cloudflare Pages build sukses dengan `VITE_API_URL` produksi.
-- [ ] Customer bisa memesan dan status muncul di `/status`.
-- [ ] Owner bisa login, melihat transaksi, dan mengubah status.
-- [ ] Direct open `/owner/transactions` tidak 404.
+## 5. HTTPS dan domain
+
+Cloudflare Pages dan Workers sudah menyediakan HTTPS untuk domain `*.pages.dev` dan `*.workers.dev`. Untuk domain sendiri:
+
+1. Di Cloudflare, tambahkan custom domain ke Pages, misalnya `sampaharu.co` dan/atau `www.sampaharu.co`.
+2. Tambahkan custom domain untuk Worker API, misalnya `api.sampaharu.co`.
+3. Di **SSL/TLS → Edge Certificates**, aktifkan **Always Use HTTPS**.
+4. Gunakan **Full (strict)** untuk SSL mode setelah origin/Worker aktif.
+5. Tambahkan domain frontend ke `CORS_ORIGIN` di `wrangler.api.toml`, lalu deploy ulang Worker.
+6. Set `VITE_API_URL=https://api.sampaharu.co/api`, build ulang frontend, lalu deploy ulang Pages.
+7. Untuk tenant dengan domain sendiri, isi `tenants.custom_domain` melalui `scripts/create-tenant.mjs --domain=...` atau SQL D1.
+
+Tanpa tindakan akun Cloudflare ini, link final belum bisa memakai domain sendiri. Link bawaan Cloudflare tetap HTTPS.
+
+## 6. Catatan keamanan dan fitur
+
+- Token Owner berlaku 12 jam, memiliki `jti` yang sama dengan `owner_sessions.id`, dan dapat dicabut.
+- Setiap permintaan sesi memeriksa tanda tangan, masa berlaku, status sesi, tenant, user, dan keanggotaan.
+- Semua query bisnis memakai `tenant_id`.
+- Gambar lama Sampaharu tetap memakai path `/images/products/...` dari Pages.
+- Gambar baru disimpan di R2 dengan kunci `tenants/<tenant_id>/products/...`.
+- Pembayaran masih dummy. Webhook belum terhubung ke gateway sungguhan.
+- Belum ada commit atau push.
+
+## 7. Checklist go-live
+
+- [ ] `database_id` asli terisi di `wrangler.api.toml`.
+- [ ] D1, R2, dan secret sudah dibuat di Cloudflare.
+- [ ] Migration, seed, dan import data selesai.
+- [ ] Owner pertama bisa login.
+- [ ] Worker sehat di `/api/health`.
+- [ ] Frontend di-build dengan `VITE_API_URL` produksi.
+- [ ] Custom domain Pages dan Worker aktif.
+- [ ] Always Use HTTPS dan SSL Full (strict) aktif.
+- [ ] `CORS_ORIGIN` sudah memuat domain produksi.
+- [ ] Customer checkout dan owner mengubah status di domain produksi.
