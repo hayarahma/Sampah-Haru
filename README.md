@@ -66,12 +66,22 @@ npm run preview  # melihat hasil build produksi
 
 ## Backend dan deployment
 
-Aplikasi ini sudah memiliki backend Express + SQLite dan siap disiapkan untuk:
+Arsitektur target:
 
-- Frontend: Cloudflare Pages
-- Backend: Render Web Service dengan persistent disk
+- Frontend React/Vite: Cloudflare Pages
+- API: Cloudflare Workers
+- Database: Cloudflare D1 multi-tenant
+- Gambar: Cloudflare R2
 
-Panduan lengkap ada di [`DEPLOYMENT.md`](./DEPLOYMENT.md).
+Backend Express + SQLite lama masih tersedia untuk pengembangan lokal dan sebagai sumber data lama. Port Worker, skrip import, dan prosedur deployment ada di [`DEPLOYMENT.md`](./DEPLOYMENT.md).
+
+Perintah penting:
+
+```bash
+npm run build          # build frontend
+npm run worker:test    # uji Worker dengan SQLite in-memory
+npm run data:export    # export data SQLite lama ke import/sampaharu-data.sql
+```
 
 ## Catatan penting
 

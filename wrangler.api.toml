@@ -1,0 +1,35 @@
+# Konfigurasi Wrangler untuk API Worker Sampaharu Coffee.
+# File ini dipakai terpisah dari wrangler.toml yang ada untuk Cloudflare Pages statis.
+# Contoh: npx wrangler d1 migrations apply sampaharu-db --local --config wrangler.api.toml
+
+name = "sampaharu-api"
+compatibility_date = "2026-11-30"
+
+main = "src/worker/index.js"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sampaharu-db"
+
+# database_id sengaja tidak diisi agar tidak ada nilai palsu.
+# Isi dengan nilai asli setelah menjalankan:
+#   npx wrangler d1 create sampaharu-db
+# lalu salin database_id yang diberikan Cloudflare ke baris di bawah ini.
+# database_id = "..."
+
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "ASSETS"
+bucket_name = "sampaharu-assets"
+
+# Variabel publik. Jangan taruh password, token, atau kunci rahasia di sini.
+# OWNER_SESSION_SECRET dan WEBHOOK_TOKEN diisi lewat:
+#   npx wrangler secret put OWNER_SESSION_SECRET --config wrangler.api.toml
+#   npx wrangler secret put WEBHOOK_TOKEN --config wrangler.api.toml
+[vars]
+DEFAULT_TENANT_ID = "sampaharu"
+PAYMENT_MODE = "dummy"
+PLATFORM_DOMAIN = ""
+CORS_ORIGIN = ""
+VITE_WHATSAPP_NUMBER = ""
