@@ -3,19 +3,20 @@
 # Contoh: npx wrangler d1 migrations apply sampaharu-db --local --config wrangler.api.toml
 
 name = "sampaharu-api"
-compatibility_date = "2026-11-30"
+compatibility_date = "2026-12-02"
 
 main = "src/worker/index.js"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
 
 [[d1_databases]]
 binding = "DB"
 database_name = "sampaharu-db"
-
-# database_id sengaja tidak diisi agar tidak ada nilai palsu.
-# Isi dengan nilai asli setelah menjalankan:
-#   npx wrangler d1 create sampaharu-db
-# lalu salin database_id yang diberikan Cloudflare ke baris di bawah ini.
-# database_id = "..."
+database_id = "30866aaa-44c5-487c-b03e-1542b5753d76"
 
 migrations_dir = "migrations"
 
@@ -31,5 +32,5 @@ bucket_name = "sampaharu-assets"
 DEFAULT_TENANT_ID = "sampaharu"
 PAYMENT_MODE = "dummy"
 PLATFORM_DOMAIN = ""
-CORS_ORIGIN = ""
+CORS_ORIGIN = "https://sampaharu-web.pages.dev"
 VITE_WHATSAPP_NUMBER = ""
