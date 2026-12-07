@@ -1,199 +1,94 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
 import { formatRupiah } from "../../data/sampleData";
-import { SampleNote } from "../../components/ui";
 
-const periods = ["Hari Ini", "7 Hari Terakhir", "30 Hari Terakhir", "Bulan November 2026"] as const;
-type Period = (typeof periods)[number];
-
-const periodNotes: Record<Period, string> = {
-  "Hari Ini": "Periode: 26 Nov 2026 • Customer Web",
-  "7 Hari Terakhir": "Periode: 20–26 Nov 2026 • Customer Web",
-  "30 Hari Terakhir": "Periode: 28 Okt–26 Nov 2026 • Customer Web",
-  "Bulan November 2026": "Periode: 1–30 Nov 2026 • Customer Web",
+type Report = {
+  period:string; revenue:number; hpp:number|null; grossProfit:number|null; netProfit:number|null;
+  ordersCount:number; paidCount:number; avgOrder:number; unknownHppCount:number; note:string;
+  topProducts:{name:string;qty:number;revenue:number}[]; series:{label:string;revenue:number;orders:number}[];
 };
 
-const kpis = [
-  {
-    label: "Total Pendapatan",
-    delta: "+18,4%",
-    tone: "ok" as const,
-    value: "Rp 15.840.000",
-    sub: "939 cup terjual di POS & Customer Web",
-  },
-  {
-    label: "Total HPP Bahan Baku",
-    delta: "39% Omzet",
-    tone: "info" as const,
-    value: "Rp 6.177.600",
-    sub: "Dihitung dari pemakaian resep aktual",
-  },
-  {
-    label: "Laba Kotor Bersih",
-    delta: "Margin 61%",
-    tone: "ok" as const,
-    value: "Rp 9.662.400",
-    sub: "Setelah dikurangi biaya bahan baku & promo",
-  },
-  {
-    label: "Porsi Customer Web",
-    delta: "35,5%",
-    tone: "warning" as const,
-    value: "Rp 5.620.000",
-    sub: "324 transaksi offline (rata-rata Rp 17.345)",
-  },
-];
-
-const channels = [
-  { label: "Customer Version (Offline Order)", value: "Rp 15.840.000 (100%)", width: 100, tone: "sage" },
-  { label: "Pembayaran QRIS Instant", value: "Rp 9.820.800 (62,0%)", width: 62, tone: "blue" },
-  { label: "Pembayaran Tunai & Debit", value: "Rp 6.019.200 (38,0%)", width: 38, tone: "amber" },
-];
-
-const products = [
-  ["Kopi Susu Gula Aren", 230, 3680000, "59,7%"],
-  ["Butterscotch Latte", 118, 2124000, "62,9%"],
-  ["Orangecano", 186, 2604000, "62,2%"],
-  ["Bananacano", 142, 1988000, "57,9%"],
-] as const;
-
-const daily = [
-  ["26 Nov 2026", "32 transaksi", "16 transaksi", 2480000, 967200, 1512800],
-  ["25 Nov 2026", "44 transaksi", "22 transaksi", 2910000, 1134900, 1775100],
-  ["24 Nov 2026", "39 transaksi", "19 transaksi", 2610000, 1017900, 1592100],
+const periods = [
+  { key: "today", label: "Hari Ini" },
+  { key: "7d", label: "7 Hari Terakhir" },
+  { key: "30d", label: "30 Hari Terakhir" },
+  { key: "month", label: "Bulan Ini" },
 ] as const;
 
 export function ReportsPage() {
-  const [period, setPeriod] = useState<Period>("7 Hari Terakhir");
+  const [period, setPeriod] = useState<string>("7d");
+  const [report, setReport] = useState<Report | null>(null);
+  const [error, setError] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const token = localStorage.getItem("sampaharu.owner-token.v1");
+    if (!token) { setError("Sesi owner tidak ditemukan. Silakan login ulang."); return; }
+    setLoading(true); setError("");
+    const base = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/$/, "");
+    fetch(`${base}/owner/reports?period=${encodeURIComponent(period)}`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async r => { const d = await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||"Gagal memuat laporan"); return d; })
+      .then(d => setReport(d.report))
+      .catch(e => setError(e.message || "Gagal memuat laporan"))
+      .finally(()=>setLoading(false));
+  }, [period]);
+
+  const series = report?.series ?? [];
+  const maxRev = Math.max(1, ...series.map(s=>s.revenue));
 
   return (
-    <div className="pen-page pen-reports">
-      <div className="reports-v2-toolbar">
-        <div className="reports-v2-filters">
-          {periods.map((item) => (
-            <button
-              type="button"
-              key={item}
-              className={`reports-v2-chip ${period === item ? "active" : ""}`}
-              onClick={() => setPeriod(item)}
-            >
-              {item}
-            </button>
-          ))}
+    <div className="reports-page">
+      <div className="card reports-period-card">
+        <div>
+          <div className="reports-eyebrow">LAPORAN PENJUALAN &amp; KEUNTUNGAN</div>
+          <h2 className="reports-title">Kinerja Bisnis Anda</h2>
+          <p className="reports-subtitle">Data dihitung dari transaksi nyata di database (D1). Tidak ada angka dummy.</p>
         </div>
-        <span className="reports-v2-period">{periodNotes[period]}</span>
-      </div>
-
-      <div className="reports-v2-kpis">
-        {kpis.map((kpi) => (
-          <article className="reports-v2-kpi" key={kpi.label}>
-            <div className="reports-v2-kpi-top">
-              <span>{kpi.label}</span>
-              <span className={`reports-v2-delta delta-${kpi.tone}`}>{kpi.delta}</span>
-            </div>
-            <strong>{kpi.value}</strong>
-            <small>{kpi.sub}</small>
-          </article>
-        ))}
-      </div>
-
-      <div className="reports-v2-grid">
-        <section className="pen-card reports-v2-breakdown">
-          <div className="pen-card-head">
-            <h3>Kontribusi Channel &amp; Metode Pembayaran</h3>
+        <div className="reports-period-controls">
+          <div className="reports-period-pills">
+            {periods.map((p) => (
+              <button key={p.key} type="button" className={`reports-pill ${period === p.key ? "active" : ""}`} onClick={() => setPeriod(p.key)}>{p.label}</button>
+            ))}
           </div>
-          <div className="reports-v2-bars">
-            {channels.map((channel) => (
-              <div className="reports-v2-bar-group" key={channel.label}>
-                <div className="reports-v2-bar-label">
-                  <span>{channel.label}</span>
-                  <strong>{channel.value}</strong>
-                </div>
-                <div className="reports-v2-bar-track">
-                  <span
-                    className={`reports-v2-bar-fill bar-${channel.tone}`}
-                    style={{ width: `${channel.width}%` }}
-                  />
-                </div>
+          <div className="reports-period-note">{loading ? "Memuat..." : (report ? `Periode: ${periods.find(p=>p.key===period)?.label}` : "")}</div>
+        </div>
+      </div>
+
+      {error && <div className="note note-danger" style={{marginBottom:16}}>{error}</div>}
+
+      <div className="reports-kpi-grid">
+        <div className="card reports-kpi-card"><div className="reports-kpi-head"><span>Total Pendapatan</span></div><div className="reports-kpi-value">{formatRupiah(report?.revenue ?? 0)}</div><div className="reports-kpi-sub">{report?.paidCount ?? 0} transaksi lunas</div></div>
+        <div className="card reports-kpi-card"><div className="reports-kpi-head"><span>Total HPP (Bahan Baku)</span></div><div className="reports-kpi-value">{report?.hpp == null ? "Belum lengkap" : formatRupiah(report.hpp)}</div><div className="reports-kpi-sub">{report?.hpp == null ? "Resep/biaya bahan belum lengkap" : "Dari snapshot resep saat pembayaran"}</div></div>
+        <div className="card reports-kpi-card"><div className="reports-kpi-head"><span>Laba Kotor</span></div><div className="reports-kpi-value">{report?.grossProfit == null ? "Belum lengkap" : formatRupiah(report.grossProfit)}</div><div className="reports-kpi-sub">Pendapatan - HPP</div></div>
+        <div className="card reports-kpi-card"><div className="reports-kpi-head"><span>Rata-rata Order (Lunas)</span></div><div className="reports-kpi-value">{formatRupiah(report?.avgOrder ?? 0)}</div><div className="reports-kpi-sub">{report?.ordersCount ?? 0} total order (semua status)</div></div>
+      </div>
+
+      {report?.note && <div className="note" style={{margin:"16px 0"}}>{report.note}</div>}
+
+      <div className="card reports-panel" style={{marginTop:16}}>
+        <div className="reports-panel-head"><div><div className="reports-panel-title">Tren Pendapatan (7 hari)</div><div className="reports-panel-sub">Berdasarkan pesanan lunas</div></div></div>
+        {series.length === 0 ? <p className="muted">Belum ada data.</p> : (
+          <div className="chart">
+            {series.map((s) => (
+              <div key={s.label} className="bar-wrap">
+                <div className="bar-value">{s.revenue > 0 ? Math.round(s.revenue/1000)+"k" : "0"}</div>
+                <div className="bar" style={{ height: `${Math.max(4, (s.revenue / maxRev) * 180)}px` }} />
+                <div className="bar-label">{s.label}</div>
               </div>
             ))}
           </div>
-        </section>
-
-        <section className="pen-card reports-v2-top-products">
-          <div className="pen-card-head">
-            <h3>Peringkat Menu Terlaris Sampaharu Coffee</h3>
-            <Link to="/owner/transactions" className="small strong">
-              Lihat Transaksi →
-            </Link>
-          </div>
-          <div className="table-wrap">
-            <table className="reports-v2-table">
-              <thead>
-                <tr>
-                  <th>Menu</th>
-                  <th>Terjual</th>
-                  <th>Omzet</th>
-                  <th>Margin</th>
-                </tr>
-              </thead>
-              <tbody>
-                {products.map(([name, qty, omzet, margin], index) => {
-                  const tone = Number.parseFloat(margin.replace(",", ".")) >= 60 ? "ok" : "warning";
-                  return (
-                    <tr key={name}>
-                      <td className="strong">{index + 1}. {name}</td>
-                      <td>{qty} cup</td>
-                      <td className="strong">{formatRupiah(omzet)}</td>
-                      <td>
-                        <span className={`reports-v2-margin margin-${tone}`}>
-                          <i /> {margin}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </section>
+        )}
       </div>
 
-      <section className="pen-card reports-v2-daily">
-        <div className="pen-card-head">
-          <h3>Rekap Penjualan Harian</h3>
+      <div className="card" style={{marginTop:16}}>
+        <div className="card-head"><h3>Produk Terlaris (periode dipilih)</h3></div>
+        <div className="card-body">
+          {!report?.topProducts?.length ? <p className="muted">Belum ada penjualan lunas pada periode ini.</p> : (
+            <div className="table-wrap"><table><thead><tr><th>Produk</th><th>Qty</th><th>Pendapatan</th></tr></thead><tbody>
+              {report.topProducts.map(p => (<tr key={p.name}><td>{p.name}</td><td>{p.qty}</td><td>{formatRupiah(p.revenue)}</td></tr>))}
+            </tbody></table></div>
+          )}
         </div>
-        <div className="table-wrap">
-          <table className="reports-v2-table">
-            <thead>
-              <tr>
-                <th>Tanggal</th>
-                <th>Order Offline</th>
-                <th>Order Customer Web</th>
-                <th>Omzet Kotor</th>
-                <th>HPP Bahan</th>
-                <th>Laba Kotor</th>
-              </tr>
-            </thead>
-            <tbody>
-              {daily.map(([date, online, web, omzet, hpp, profit]) => (
-                <tr key={date}>
-                  <td className="strong">{date}</td>
-                  <td>{online}</td>
-                  <td>{web}</td>
-                  <td>{formatRupiah(omzet)}</td>
-                  <td>{formatRupiah(hpp)}</td>
-                  <td className="reports-v2-profit">{formatRupiah(profit)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        <SampleNote>
-          Angka pada halaman ini memakai data contoh. Filter periode mengubah label periode, bukan
-          data transaksi SQLite yang tersimpan di halaman Riwayat Transaksi.
-        </SampleNote>
-      </section>
+      </div>
     </div>
   );
 }

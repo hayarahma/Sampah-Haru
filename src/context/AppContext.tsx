@@ -28,10 +28,8 @@ import {
 } from "../data/sampleData";
 import { DEFAULT_WHATSAPP_NUMBER } from "../lib/whatsapp";
 
-const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(
-  /\/$/,
-  "",
-);
+const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/$/, "");
+export const apiBase = API_URL;
 
 const OWNER_TOKEN_KEY = "sampaharu.owner-token.v1";
 let ownerToken = "";
@@ -61,6 +59,95 @@ export function logoutOwner() {
   setOwnerToken(null);
 }
 
+// --- Customer auth (separate token, same storage pattern) ---
+const CUSTOMER_TOKEN_KEY = "sampaharu.customer-token.v1";
+let customerToken = "";
+try {
+  if (typeof window !== "undefined") customerToken = window.localStorage.getItem(CUSTOMER_TOKEN_KEY) || "";
+} catch { customerToken = ""; }
+
+export function hasCustomerSession(): boolean { return Boolean(customerToken); }
+export function setCustomerToken(token: string | null) {
+  customerToken = token ?? "";
+  try {
+    if (customerToken) window.localStorage.setItem(CUSTOMER_TOKEN_KEY, customerToken);
+    else window.localStorage.removeItem(CUSTOMER_TOKEN_KEY);
+  } catch {}
+}
+
+async function customerApi<T>(path: string, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  if (customerToken && !headers.has("Authorization")) headers.set("Authorization", `Bearer ${customerToken}`);
+  const response = await fetch(`${API_URL}${path}`, { ...init, headers });
+  if (response.status === 401 && customerToken) setCustomerToken(null);
+  if (!response.ok) {
+    const body = (await response.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error || `HTTP ${response.status}`);
+  }
+  return (await response.json()) as T;
+}
+
+export type CustomerProfile = { id: string; email: string; name: string; phone: string };
+
+export async function registerCustomer(payload: { name: string; email: string; password: string; phone?: string }) {
+  const data = await customerApi<{ token: string; customer: CustomerProfile }>("/customer/register", { method: "POST", body: JSON.stringify(payload) });
+  setCustomerToken(data.token);
+  return data;
+}
+export async function loginCustomer(payload: { email: string; password: string }) {
+  const data = await customerApi<{ token: string; customer: CustomerProfile }>("/customer/login", { method: "POST", body: JSON.stringify(payload) });
+  setCustomerToken(data.token);
+  return data;
+}
+export async function getCustomerSession() {
+  return customerApi<{ customer: CustomerProfile }>("/customer/session");
+}
+export async function logoutCustomer() {
+  try { await customerApi<{ ok: boolean }>("/customer/logout", { method: "POST" }); } finally { setCustomerToken(null); }
+}
+export async function fetchMyOrders() {
+  return customerApi<{ orders: Order[] }>("/customer/orders");
+}
+
+export async function getPaymentSettings() {
+  return api<{ paymentSettings: { qrisEnabled:boolean; qrisMerchantName:string; qrisInstructions:string; qrisImageUrl:string; paymentMode?:string } }>("/payment-settings");
+}
+
+export async function uploadPaymentProof(orderId: string, file: File, phone?: string) {
+  const b64 = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => { const r = String(reader.result||''); resolve(r.includes(',') ? r.split(',')[1] : r); };
+    reader.onerror = () => reject(new Error('Gagal membaca file'));
+    reader.readAsDataURL(file);
+  });
+  const body = JSON.stringify({ dataBase64: b64, contentType: file.type, phone: phone || '' });
+  const headers = new Headers({ 'Content-Type': 'application/json' });
+  if (customerToken) headers.set('Authorization', `Bearer ${customerToken}`);
+  const res = await fetch(`${API_URL}/orders/${encodeURIComponent(orderId.replace(/^#/,''))}/payment-proof`, { method:'POST', headers, body });
+  const data = await res.json().catch(()=>({}));
+  if (!res.ok) throw new Error((data as any).error || `HTTP ${res.status}`);
+  return data as { order: Order; message?: string };
+}
+
+export async function ownerVerifyPayment(orderId: string, action: 'approve'|'reject', reason?: string) {
+  return api<{ order: Order; message?: string }>(`/owner/orders/${encodeURIComponent(orderId.replace(/^#/,''))}/verify-payment`, {
+    method: 'POST', body: JSON.stringify({ action, reason: reason || '' })
+  });
+}
+
+export async function fetchOwnerPaymentProofBlob(orderId: string) {
+  const headers = new Headers();
+  if (ownerToken) headers.set('Authorization', `Bearer ${ownerToken}`);
+  const res = await fetch(`${API_URL}/owner/orders/${encodeURIComponent(orderId.replace(/^#/,''))}/payment-proof`, { headers });
+  if (!res.ok) {
+    const data = await res.json().catch(()=>({}));
+    throw new Error((data as any).error || `HTTP ${res.status}`);
+  }
+  return res.blob();
+}
+
+
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -79,13 +166,66 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T;
 }
 
+export type OwnerAccount = {
+  id: string;
+  email: string;
+  name: string;
+  role: string;
+  createdAt: number;
+  isCurrent: boolean;
+};
+
+export type OwnerAccountsState = {
+  canRegister: boolean;
+  maxOwners: number;
+  currentUserId: string | null;
+  owners: OwnerAccount[];
+};
+
 export async function loginOwner(email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean }>("/owner/login", {
+  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
   setOwnerToken(data.token);
   return data;
+}
+
+export async function getOwnerRegistrationStatus() {
+  return api<{ canRegister: boolean; maxOwners: number }>("/owner/registration-status");
+}
+
+export async function registerFirstOwner(email: string, password: string) {
+  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/register-first", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+  setOwnerToken(data.token);
+  return data;
+}
+
+export async function listOwnerAccounts() {
+  return api<OwnerAccountsState>("/owner/accounts");
+}
+
+export async function addOwnerAccount(email: string, password: string) {
+  return api<OwnerAccountsState>("/owner/accounts", {
+    method: "POST",
+    body: JSON.stringify({ email, password }),
+  });
+}
+
+export async function deleteOwnerAccount(id: string) {
+  return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function changeOwnerPassword(currentPassword: string, newPassword: string) {
+  return api<{ ok: boolean; message?: string }>("/owner/change-password", {
+    method: "POST",
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
 }
 
 function loadLocal<T>(key: string, fallback: T): T {
@@ -134,6 +274,18 @@ export type Order = {
   channel?: string;
   updatedAtMs?: number;
   ownerUpdate?: string;
+  customerId?: string;
+  paidAt?: number | null;
+  hppTotal?: number | null;
+  revenueTotal?: number | null;
+  grossProfit?: number | null;
+  paymentProofKey?: string;
+  paymentProofUploadedAt?: number | null;
+  paymentProofStatus?: string;
+  paymentVerifiedBy?: string;
+  paymentVerifiedAt?: number | null;
+  paymentRejectionReason?: string;
+  paymentProofUrl?: string;
 };
 
 export type TransactionEditPatch = {
@@ -415,26 +567,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
     async (id: string, delta: number) => {
       await runMutation(
         `/ingredients/${encodeURIComponent(id)}`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            stock: Math.max(
-              0,
-              (stock.find((item) => item.id === id)?.stock ?? 0) + delta,
-            ),
-          }),
-        },
+        { method: "PUT", body: JSON.stringify({ delta }) },
         () =>
           setStock((current) =>
             current.map((item) =>
-              item.id === id
-                ? { ...item, stock: Math.max(0, item.stock + delta) }
-                : item,
+              item.id === id ? { ...item, stock: Math.max(0, item.stock + delta) } : item,
             ),
           ),
       );
     },
-    [runMutation, stock],
+    [runMutation],
   );
 
   const recordMovement = useCallback(
@@ -735,9 +877,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
       let savedOrder = localOrder;
       try {
-        const data = await api<{ order: Order }>("/orders", {
-          method: "POST",
-          body: JSON.stringify({
+        const body = JSON.stringify({
             customer,
             phone,
             payment,
@@ -745,8 +885,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
             pickup,
             note,
             items: items.map(({ productId, qty, options }) => ({ productId, qty, options })),
-          }),
-        });
+          });
+        const data = customerToken
+          ? await customerApi<{ order: Order }>("/orders", { method: "POST", body })
+          : await api<{ order: Order }>("/orders", { method: "POST", body });
         savedOrder = { ...data.order, note: data.order.note || keterangan };
         await refresh();
       } catch (error) {

@@ -16,6 +16,7 @@ const navItems = [
   { to: "/owner/settings", label: "Pengaturan", icon: "⚙" },
   { to: "/owner/menu-customization", label: "Menu & Opsi", icon: "✦" },
   { to: "/owner/flexible-settings", label: "Pengaturan Fleksibel", icon: "◈" },
+  { to: "/owner/accounts", label: "Akun Owner", icon: "👤" },
 ];
 
 const pageTitles: Record<string, string> = {
@@ -34,6 +35,7 @@ const pageTitles: Record<string, string> = {
   "/owner/settings": "Pengaturan",
   "/owner/menu-customization": "Manajemen Menu & Opsi",
   "/owner/flexible-settings": "Pengaturan Fleksibel Multi-Owner",
+  "/owner/accounts": "Kelola Akun Owner",
   "/owner/states": "State Interaktif",
 };
 

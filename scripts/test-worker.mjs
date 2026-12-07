@@ -88,6 +88,15 @@ const db = new DatabaseSync(":memory:");
 db.exec(read("migrations/0001_initial_schema.sql"));
 db.exec(read("seed/tenant-sampaharu.sql"));
 db.exec(read("import/sampaharu-data.sql"));
+// Apply safe additive migrations (same as production would). Ignore duplicate-column errors for idempotency.
+for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql"]) {
+  const sql = read(mig);
+  for (const stmt of sql.split(/;\s*\n/).map(x=>x.trim()).filter(Boolean)) {
+    try { db.exec(stmt); } catch (e) {
+      if (!/duplicate column|already exists/i.test(String(e.message))) console.error(mig+' warn', e.message);
+    }
+  }
+}
 
 const now = Date.now();
 db.prepare(
@@ -185,7 +194,7 @@ result = await call("/api/owner/login", {
   body: { email: "owner-a@example.test", password: passwordA },
 });
 check(result.status === 200 && result.data.token, "02 login owner");
-const tokenA = result.data.token;
+let tokenA = result.data.token;
 result = await call("/api/owner/login", {
   origin: originA,
   method: "POST",
@@ -297,7 +306,9 @@ result = await call(`/api/orders/${encodeURIComponent(newOrderId)}/pay`, {
   origin: originA,
   method: "POST",
 });
-check(result.status === 200 && Array.isArray(result.data.movements), "12d pembayaran ulang aman");
+check(result.status === 200 && result.data.order.paymentStatus === "Lunas", "12d pembayaran ulang aman (idempotent)");
+const afterPayAgain = db.prepare("SELECT stock FROM ingredients WHERE tenant_id = ? AND id = ?").get("sampaharu", "kopi").stock;
+check(afterPayAgain === beforePay["kopi"] - 18, "12e stok tidak dipotong dua kali");
 
 // 13. Status pesanan publik
 result = await call(`/api/orders/${encodeURIComponent(newOrderId)}/status`, { origin: originA });
@@ -478,5 +489,191 @@ check(result.status === 200 && result.data.ok === true, "logout mencabut sesi");
 result = await call("/api/owner/session", { origin: originA, token: tokenA });
 check(result.status === 401, "token tercabut ditolak");
 
+// login ulang tenant A untuk pengujian lanjutan
+result = await call("/api/owner/login", {
+  origin: originA,
+  method: "POST",
+  body: { email: "owner-a@example.test", password: passwordA },
+});
+check(result.status === 200 && result.data.token, "login ulang owner A");
+tokenA = result.data.token;
+
+// --- Fitur akun Owner baru (multi-owner max 5, register-first, change password) ---
+db.prepare(
+  `INSERT INTO tenants (id, slug, name, custom_domain, status, plan, created_at, updated_at)
+   VALUES (?, ?, ?, NULL, 'active', 'starter', ?, 0)`,
+).run("tenantc", "tenantc", "Kopi C", now);
+db.prepare(
+  `INSERT INTO tenant_settings (tenant_id, brand_name, whatsapp_number, payment_mode, updated_at)
+   VALUES (?, ?, ?, 'dummy', 0)`,
+).run("tenantc", "Kopi C", "081200000001");
+const originC = "https://tenantc.sampaharu.test";
+
+result = await call("/api/owner/registration-status", { origin: originC });
+check(result.status === 200 && result.data.canRegister === true, "reg-status: tenant kosong bisa daftar");
+
+result = await call("/api/owner/register-first", {
+  origin: originC, method: "POST",
+  body: { email: "first@c.test", password: "short" },
+});
+check(result.status === 400, "register-first tolak password pendek");
+
+const passC1 = "PasswordC1!";
+result = await call("/api/owner/register-first", {
+  origin: originC, method: "POST",
+  body: { email: "first@c.test", password: passC1 },
+});
+check(result.status === 201 && result.data.token, "register-first sukses");
+const tokenC1 = result.data.token;
+
+result = await call("/api/owner/register-first", {
+  origin: originC, method: "POST",
+  body: { email: "second@c.test", password: "PasswordC2!" },
+});
+check(result.status === 409, "register-first ditolak jika sudah ada owner");
+
+result = await call("/api/owner/login", {
+  origin: originC, method: "POST",
+  body: { email: "first@c.test", password: passC1 },
+});
+check(result.status === 200 && result.data.token, "login ulang owner pertama berhasil");
+tokenC1; // keep first token
+
+result = await call("/api/owner/accounts", { origin: originC, token: tokenC1 });
+check(result.status === 200 && result.data.owners.length === 1 && result.data.maxOwners === 5, "accounts list awal 1/5");
+const ownerC1Id = result.data.owners[0].id;
+check(result.data.owners[0].isCurrent === true, "accounts menandai akun sendiri");
+
+// tambah sampai 5
+const extraEmails = ["c2@c.test","c3@c.test","c4@c.test","c5@c.test"];
+for (const [i, em] of extraEmails.entries()) {
+  result = await call("/api/owner/accounts", {
+    origin: originC, token: tokenC1, method: "POST",
+    body: { email: em, password: `Password${i+2}!` },
+  });
+  check(result.status === 201 && result.data.owners.length === i + 2, `tambah owner ${i+2} sukses`);
+}
+result = await call("/api/owner/accounts", {
+  origin: originC, token: tokenC1, method: "POST",
+  body: { email: "c6@c.test", password: "Password6!" },
+});
+check(result.status === 409, "owner ke-6 ditolak (max 5)");
+
+result = await call(`/api/owner/accounts/${encodeURIComponent(ownerC1Id)}`, {
+  origin: originC, token: tokenC1, method: "DELETE",
+});
+check(result.status === 400, "tidak bisa hapus akun sendiri");
+
+// ganti password: verifikasi password lama
+result = await call("/api/owner/change-password", {
+  origin: originC, token: tokenC1, method: "POST",
+  body: { currentPassword: "salah", newPassword: "PasswordC1Baru!" },
+});
+check(result.status === 401, "ganti password tolak password lama salah");
+
+result = await call("/api/owner/change-password", {
+  origin: originC, token: tokenC1, method: "POST",
+  body: { currentPassword: passC1, newPassword: "PasswordC1Baru!" },
+});
+check(result.status === 200 && result.data.ok === true, "ganti password sukses");
+
+result = await call("/api/owner/login", {
+  origin: originC, method: "POST",
+  body: { email: "first@c.test", password: passC1 },
+});
+check(result.status === 401, "password lama tidak berlaku lagi");
+
+result = await call("/api/owner/login", {
+  origin: originC, method: "POST",
+  body: { email: "first@c.test", password: "PasswordC1Baru!" },
+});
+check(result.status === 200 && result.data.token, "login dengan password baru berhasil");
+
+// hapus owner lain boleh (bukan diri sendiri, bukan terakhir)
+result = await call("/api/owner/accounts", { origin: originC, token: tokenC1 });
+const other = result.data.owners.find((o) => !o.isCurrent);
+result = await call(`/api/owner/accounts/${encodeURIComponent(other.id)}`, {
+  origin: originC, token: tokenC1, method: "DELETE",
+});
+check(result.status === 200 && result.data.owners.length === 4, "hapus owner lain sukses");
+
+// Owner terakhir tidak bisa dihapus: buat tenant baru dgn 1 owner
+db.prepare(
+  `INSERT INTO tenants (id, slug, name, custom_domain, status, plan, created_at, updated_at)
+   VALUES (?, ?, ?, NULL, 'active', 'starter', ?, 0)`,
+).run("tenantd", "tenantd", "Kopi D", now);
+db.prepare(
+  `INSERT INTO tenant_settings (tenant_id, brand_name, whatsapp_number, payment_mode, updated_at)
+   VALUES (?, ?, ?, 'dummy', 0)`,
+).run("tenantd", "Kopi D", "081200000002");
+const originD = "https://tenantd.sampaharu.test";
+result = await call("/api/owner/register-first", {
+  origin: originD, method: "POST", body: { email: "only@d.test", password: "PasswordD1!" },
+});
+const tokenD = result.data.token;
+result = await call("/api/owner/accounts", { origin: originD, token: tokenD });
+const onlyId = result.data.owners[0].id;
+result = await call(`/api/owner/accounts/${encodeURIComponent(onlyId)}`, {
+  origin: originD, token: tokenD, method: "DELETE",
+});
+check(result.status === 400, "owner terakhir/tidak bisa hapus diri sendiri ditolak");
+
+
+// --- QRIS manual + bukti transfer + verifikasi owner (tenant-scoped) ---
+result = await call("/api/owner/payment-settings", {
+  origin: originA, token: tokenA, method: "PUT",
+  body: { qrisEnabled: true, qrisMerchantName: "Sampaharu A", qrisInstructions: "Scan lalu upload bukti", qrisImageBase64: Buffer.from("fakepng").toString("base64"), qrisImageContentType: "image/png" },
+});
+check(result.status === 200 && result.data.paymentSettings.qrisEnabled === true, "QRIS setting tersimpan");
+
+result = await call("/api/payment-settings", { origin: originA });
+check(result.status === 200 && result.data.paymentSettings.qrisImageUrl.includes("/api/assets/"), "QRIS publik tenant A tersedia");
+
+// buat order untuk bukti bayar
+result = await call("/api/orders", {
+  origin: originA, method: "POST",
+  body: { customer: "QRIS Cust", phone: "081299990000", payment: "QRIS Manual", note: "tes qris", pickup: "Ambil", items: [{ productId: "kopi-susu-gula-aren", qty: 1, options: "Dingin" }] },
+});
+check(result.status === 201, "QRIS order dibuat");
+const qrisOrderId = result.data.order.id;
+
+const proof = Buffer.from("bukti-transfer").toString("base64");
+result = await call(`/api/orders/${encodeURIComponent(qrisOrderId)}/payment-proof`, {
+  origin: originA, method: "POST",
+  body: { dataBase64: proof, contentType: "image/png", phone: "081299990000" },
+});
+check(result.status === 200 && result.data.order.paymentProofStatus === "pending", "Bukti transfer diunggah (pending)");
+
+result = await call(`/api/owner/orders/${encodeURIComponent(qrisOrderId)}/payment-proof`, { origin: originA, token: tokenA });
+check(result.status === 200, "Owner bisa lihat bukti transfer");
+
+// tenant B tidak boleh lihat bukti tenant A
+result = await call(`/api/owner/orders/${encodeURIComponent(qrisOrderId)}/payment-proof`, { origin: originB, token: tokenB });
+check(result.status === 404 || result.status === 401 || result.status === 403, "Tenant B tidak bisa akses bukti tenant A");
+
+const stokBeforeApprove = db.prepare("SELECT stock FROM ingredients WHERE tenant_id=? AND id=?").get("sampaharu","kopi").stock;
+result = await call(`/api/owner/orders/${encodeURIComponent(qrisOrderId)}/verify-payment`, {
+  origin: originA, token: tokenA, method: "POST", body: { action: "approve" },
+});
+check(result.status === 200 && result.data.order.paymentStatus === "Lunas", "Owner verifikasi bukti -> lunas");
+const stokAfterApprove = db.prepare("SELECT stock FROM ingredients WHERE tenant_id=? AND id=?").get("sampaharu","kopi").stock;
+check(stokAfterApprove === stokBeforeApprove - 18, "Stok dipotong setelah verifikasi disetujui");
+
+result = await call(`/api/owner/orders/${encodeURIComponent(qrisOrderId)}/verify-payment`, {
+  origin: originA, token: tokenA, method: "POST", body: { action: "approve" },
+});
+check(result.status === 200, "Verifikasi ulang idempotent");
+const stokAfterApprove2 = db.prepare("SELECT stock FROM ingredients WHERE tenant_id=? AND id=?").get("sampaharu","kopi").stock;
+check(stokAfterApprove2 === stokAfterApprove, "Stok tidak dipotong dua kali saat verifikasi ulang");
+
+// alur tolak + upload ulang
+result = await call("/api/orders", { origin: originA, method: "POST", body: { customer: "QRIS Cust2", phone: "081288887777", payment: "QRIS Manual", note: "", pickup: "Ambil", items: [{ productId: "kopi-susu-gula-aren", qty: 1, options: "Dingin" }] } });
+const qrisOrder2 = result.data.order.id;
+await call(`/api/orders/${encodeURIComponent(qrisOrder2)}/payment-proof`, { origin: originA, method: "POST", body: { dataBase64: proof, contentType: "image/png", phone: "081288887777" } });
+result = await call(`/api/owner/orders/${encodeURIComponent(qrisOrder2)}/verify-payment`, { origin: originA, token: tokenA, method: "POST", body: { action: "reject", reason: "Tidak jelas" } });
+check(result.status === 200 && result.data.order.paymentProofStatus === "rejected", "Owner bisa menolak bukti");
+result = await call(`/api/orders/${encodeURIComponent(qrisOrder2)}/payment-proof`, { origin: originA, method: "POST", body: { dataBase64: proof, contentType: "image/png", phone: "081288887777" } });
+check(result.status === 200 && result.data.order.paymentProofStatus === "pending", "Customer bisa upload ulang setelah ditolak");
+
 console.log(`Pengujian selesai: ${passed.length} pemeriksaan lulus.`);
-console.log("21 endpoint lama, R2, isolasi tenant, dan pencabutan token sudah diuji.");
+console.log("Termasuk auth owner, isolasi tenant, order/bayar idempotent, stok resep, dan QRIS manual (upload bukti, verifikasi owner, tolak/upload ulang).");

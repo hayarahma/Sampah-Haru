@@ -59,6 +59,21 @@ export type Transaction = {
   paymentReference?: string;
   note?: string;
   createdAtMs?: number;
+  updatedAtMs?: number;
+  ownerUpdate?: string;
+  customerId?: string;
+  paidAt?: number | null;
+  hppTotal?: number | null;
+  revenueTotal?: number | null;
+  grossProfit?: number | null;
+  inventoryAppliedAt?: number | null;
+  paymentProofKey?: string;
+  paymentProofUploadedAt?: number | null;
+  paymentProofStatus?: string;
+  paymentVerifiedBy?: string;
+  paymentVerifiedAt?: number | null;
+  paymentRejectionReason?: string;
+  paymentProofUrl?: string;
 };
 
 export type PurchaseOrder = {
@@ -99,291 +114,17 @@ export type StockMovement = {
 export const formatRupiah = (value: number) =>
   `Rp ${value.toLocaleString("id-ID")}`;
 
-export const products: Product[] = [
-  {
-    id: "kopi-susu-gula-aren",
-    name: "Kopi Susu Gula Aren",
-    tag: "BEST SELLER",
-    description: "Perpaduan kopi, susu, dan gula aren khas Indonesia.",
-    price: 16000,
-    category: "Signature Coffee",
-    available: true,
-    visual: "☕",
-    image: "/images/products/kopi-susu-gula-aren.jpg",
-  },
-  {
-    id: "orangecano",
-    name: "Orangecano",
-    tag: "SIGNATURE",
-    description: "Espresso segar dengan bright citrus orange.",
-    price: 14000,
-    category: "Signature Coffee",
-    available: true,
-    visual: "🍊",
-    image: "/images/products/orangecano.jpg",
-  },
-  {
-    id: "bananacano",
-    name: "Bananacano",
-    tag: "NEW BLEND",
-    description: "Espresso dan puree pisang cavendish yang lembut.",
-    price: 14000,
-    category: "Signature Coffee",
-    available: true,
-    visual: "🍌",
-    image: "/images/products/bananacano.jpg",
-  },
-  {
-    id: "butterscotch",
-    name: "Butterscotch Latte",
-    tag: "FAVORITE",
-    description: "Latte manis dengan aroma butterscotch.",
-    price: 18000,
-    category: "Signature Coffee",
-    available: true,
-    visual: "🍮",
-    image: "/images/products/butterscotch-latte.jpg",
-  },
-  {
-    id: "extra-espresso",
-    name: "Extra Espresso Shot",
-    tag: "ADD-ON",
-    description: "Tambahan shot espresso untuk minuman apa pun.",
-    price: 4000,
-    category: "Add-on",
-    available: true,
-    visual: "⚡",
-  },
-  {
-    id: "oat-milk",
-    name: "Ganti Susu Oat",
-    tag: "ADD-ON",
-    description: "Substitusi susu dengan oat milk.",
-    price: 5000,
-    category: "Add-on",
-    available: true,
-    visual: "🌾",
-  },
-];
+export const products: Product[] = [];
 
-export const ingredients: Ingredient[] = [
-  {
-    id: "kopi",
-    name: "Biji Kopi House Blend",
-    unit: "g",
-    stock: 4200,
-    safetyStock: 1500,
-    rop: 3000,
-    dailyUse: 1440,
-    supplier: "Kopi Nusantara",
-  },
-  {
-    id: "susu",
-    name: "Susu Fresh Milk / UHT",
-    unit: "ml",
-    stock: 6800,
-    safetyStock: 3000,
-    rop: 8000,
-    dailyUse: 3200,
-    supplier: "Maju Dairy",
-  },
-  {
-    id: "gula",
-    name: "Gula Aren Cair Organik",
-    unit: "ml",
-    stock: 950,
-    safetyStock: 1000,
-    rop: 2200,
-    dailyUse: 600,
-    supplier: "Petani Aren Lokal",
-  },
-  {
-    id: "pisang",
-    name: "Puree Pisang Cavendish",
-    unit: "ml",
-    stock: 620,
-    safetyStock: 800,
-    rop: 1300,
-    dailyUse: 420,
-    supplier: "Buah Segar Nusantara",
-  },
-  {
-    id: "jeruk",
-    name: "Konsentrat Jeruk",
-    unit: "ml",
-    stock: 1250,
-    safetyStock: 800,
-    rop: 2000,
-    dailyUse: 400,
-    supplier: "Citrus Farm",
-  },
-  {
-    id: "es",
-    name: "Es Batu",
-    unit: "g",
-    stock: 24000,
-    safetyStock: 8000,
-    rop: 14000,
-    dailyUse: 6200,
-    supplier: "Outlet Pusat",
-  },
-];
+export const ingredients: Ingredient[] = [];
 
-export const recipes: Recipe[] = [
-  {
-    productId: "kopi-susu-gula-aren",
-    items: [
-      { ingredientId: "kopi", amount: 18, unit: "g" },
-      { ingredientId: "susu", amount: 150, unit: "ml" },
-      { ingredientId: "gula", amount: 20, unit: "ml" },
-      { ingredientId: "es", amount: 120, unit: "g" },
-    ],
-  },
-  {
-    productId: "orangecano",
-    items: [
-      { ingredientId: "kopi", amount: 15, unit: "g" },
-      { ingredientId: "jeruk", amount: 120, unit: "ml" },
-      { ingredientId: "es", amount: 150, unit: "g" },
-    ],
-  },
-  {
-    productId: "bananacano",
-    items: [
-      { ingredientId: "kopi", amount: 15, unit: "g" },
-      { ingredientId: "pisang", amount: 120, unit: "ml" },
-      { ingredientId: "susu", amount: 100, unit: "ml" },
-    ],
-  },
-  {
-    productId: "butterscotch",
-    items: [
-      { ingredientId: "kopi", amount: 18, unit: "g" },
-      { ingredientId: "susu", amount: 160, unit: "ml" },
-      { ingredientId: "gula", amount: 25, unit: "ml" },
-    ],
-  },
-];
+export const recipes: Recipe[] = [];
 
-export const transactions: Transaction[] = [
-  {
-    id: "#TRX-048",
-    date: "26 Nov 2026 • 16:20",
-    customer: "Haya Alima",
-    channel: "Customer Web",
-    items: "1x Kopi Susu Gula Aren, 1x Orangecano",
-    payment: "QRIS",
-    total: 30000,
-    paymentStatus: "Lunas",
-    orderStatus: "Diproses",
-  },
-  {
-    id: "#TRX-047",
-    date: "26 Nov 2026 • 16:08",
-    customer: "Online Customer",
-    channel: "Customer Version",
-    items: "2x Bananacano",
-    payment: "Tunai",
-    total: 28000,
-    paymentStatus: "Lunas",
-    orderStatus: "Selesai",
-  },
-  {
-    id: "#TRX-046",
-    date: "26 Nov 2026 • 15:52",
-    customer: "Dimas P.",
-    channel: "Customer Web",
-    items: "1x Butterscotch Latte",
-    payment: "QRIS",
-    total: 18000,
-    paymentStatus: "Lunas",
-    orderStatus: "Selesai",
-  },
-  {
-    id: "#TRX-045",
-    date: "26 Nov 2026 • 15:30",
-    customer: "Nadia S.",
-    channel: "Customer Web",
-    items: "1x Orangecano, 1x Extra Espresso",
-    payment: "QRIS",
-    total: 18000,
-    paymentStatus: "Lunas",
-    orderStatus: "Selesai",
-  },
-  {
-    id: "#TRX-044",
-    date: "26 Nov 2026 • 14:55",
-    customer: "Rizky A.",
-    channel: "Customer Version",
-    items: "1x Kopi Susu Gula Aren",
-    payment: "Tunai",
-    total: 16000,
-    paymentStatus: "Lunas",
-    orderStatus: "Selesai",
-  },
-];
+export const transactions: Transaction[] = [];
 
-export const purchaseOrders: PurchaseOrder[] = [
-  {
-    id: "#PO-089",
-    supplier: "Petani Aren Lokal",
-    item: "Gula Aren Cair • 3.000 ml",
-    total: 2850000,
-    eta: "28 Nov 2026",
-    status: "Draf",
-  },
-  {
-    id: "#PO-088",
-    supplier: "Buah Segar Nusantara",
-    item: "Puree Pisang • 3.000 ml",
-    total: 2400000,
-    eta: "29 Nov 2026",
-    status: "Dikirim",
-  },
-  {
-    id: "#PO-087",
-    supplier: "Maju Dairy",
-    item: "Susu Fresh Milk • 24.000 ml",
-    total: 4800000,
-    eta: "25 Nov 2026",
-    status: "Diterima",
-  },
-];
+export const purchaseOrders: PurchaseOrder[] = [];
 
-export const stockMovements: StockMovement[] = [
-  {
-    id: "SM-004",
-    time: "26 Nov 16:20",
-    ingredientId: "gula",
-    change: -25,
-    source: "#TRX-048",
-    note: "Potong stok setelah pembayaran berhasil",
-  },
-  {
-    id: "SM-003",
-    time: "26 Nov 15:52",
-    ingredientId: "pisang",
-    change: -120,
-    source: "#TRX-046",
-    note: "Potong stok setelah pembayaran berhasil",
-  },
-  {
-    id: "SM-002",
-    time: "26 Nov 11:05",
-    ingredientId: "susu",
-    change: -1000,
-    source: "#TRX-042",
-    note: "Potong stok setelah pembayaran berhasil",
-  },
-  {
-    id: "SM-001",
-    time: "25 Nov 09:30",
-    ingredientId: "kopi",
-    change: 5000,
-    source: "#PO-088",
-    note: "Stok diterima dari supplier",
-  },
-];
+export const stockMovements: StockMovement[] = [];
 
 export type StockStatus = "Aman" | "Menipis" | "Kritis";
 

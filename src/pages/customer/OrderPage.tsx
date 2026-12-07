@@ -5,7 +5,7 @@ import { formatRupiah } from "../../data/sampleData";
 import { buildOrderMessage, whatsappUrl } from "../../lib/whatsapp";
 import { DripEdge } from "../../components/DripEdge";
 
-const paymentMethods = ["QRIS (Dummy Gateway)", "Tunai di Outlet"];
+const paymentMethods = ["QRIS Manual (Upload Bukti)", "Tunai di Outlet"];
 const pickupOptions = ["Ambil di Kafe", "Pesan Antar"];
 
 export function OrderPage() {
@@ -78,8 +78,11 @@ export function OrderPage() {
         note.trim(),
         pickup,
       );
-      await payOrder(order.id);
-      navigate("/status");
+      // QRIS manual: jangan auto-lunas. Customer unggah bukti di halaman status, owner verifikasi.
+      if (payment.toLowerCase().includes("tunai")) {
+        // Tunai: tetap menunggu pembayaran di kasir (tidak auto-lunas)
+      }
+      navigate(`/status?order=${encodeURIComponent(order.id)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Pesanan gagal dibuat.");
     } finally {
@@ -130,7 +133,7 @@ export function OrderPage() {
                 <p>
                   {isDirect
                     ? "Pesanan langsung dari satu produk."
-                    : "Periksa produk, isi data customer, lalu pilih metode pembayaran dummy."}
+                    : "Periksa produk, isi data, lalu pilih metode pembayaran. Untuk QRIS manual, unggah bukti transfer setelah pesanan dibuat."}
                 </p>
               </div>
               {isDirect ? (
@@ -295,7 +298,7 @@ export function OrderPage() {
                           onChange={() => setPayment(item)}
                         />
                         <span>
-                          <strong>{item === paymentMethods[0] ? "QRIS Instant" : "Bayar Tunai di Outlet"}</strong>
+                          <strong>{item === paymentMethods[0] ? "QRIS Manual" : "Bayar Tunai di Outlet"}</strong>
                           <small>
                             {item === paymentMethods[0]
                               ? "Simulasi gateway • tidak ada uang sungguhan"
@@ -338,7 +341,7 @@ export function OrderPage() {
 
                 <section className="submit-card">
                   <button type="submit" className="submit-order" disabled={busy}>
-                    <span>{busy ? "Memproses..." : `Bayar Sekarang (Dummy) • ${formatRupiah(total)}`}</span>
+                    <span>{busy ? "Memproses..." : `Buat Pesanan • ${formatRupiah(total)}`}</span>
                   </button>
                   <p>✓ Pesanan otomatis masuk ke Barista Sampaharu & struk ke WhatsApp</p>
                   {error && <div className="note note-danger">{error}</div>}

@@ -27,6 +27,7 @@ import { SettingsPage } from "./pages/owner/SettingsPage";
 import { InteractiveStatesPage } from "./pages/owner/InteractiveStatesPage";
 import { MenuCustomizationPage } from "./pages/owner/MenuCustomizationPage";
 import { FlexibleSettingsPage } from "./pages/owner/FlexibleSettingsPage";
+import { OwnerAccountsPage } from "./pages/owner/OwnerAccountsPage";
 
 export default function App() {
   return (
@@ -63,6 +64,7 @@ export default function App() {
           <Route path="states" element={<InteractiveStatesPage />} />
           <Route path="menu-customization" element={<MenuCustomizationPage />} />
           <Route path="flexible-settings" element={<FlexibleSettingsPage />} />
+          <Route path="accounts" element={<OwnerAccountsPage />} />
         </Route>
 
         <Route path="*" element={<NotFoundPage />} />

@@ -1,129 +1,114 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { PageHeader, SampleNote } from "../../components/ui";
-
-type ProfileKey = "name" | "email" | "phone" | "role";
+import { PageHeader } from "../../components/ui";
+import {
+  getCustomerSession,
+  loginCustomer,
+  logoutCustomer,
+  registerCustomer,
+  type CustomerProfile,
+} from "../../context/AppContext";
 
 export function ProfilePage() {
-  const [editing, setEditing] = useState(false);
-  const [profile, setProfile] = useState({
-    name: "Haya Alima",
-    email: "",
-    phone: "",
-  });
-  const [saveNote, setSaveNote] = useState(
-    "Form edit profil memerlukan backend dan data akun asli. Belum diaktifkan.",
-  );
-  const [accountNote, setAccountNote] = useState(
-    "Pengelolaan kata sandi dan preferensi akun belum ditentukan.",
-  );
+  const [customer, setCustomer] = useState<CustomerProfile | null>(null);
+  const [mode, setMode] = useState<"login" | "register">("login");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
 
-  const initials = profile.name
-    .split(" ")
-    .map((part) => part[0])
-    .join("")
-    .slice(0, 2)
-    .toUpperCase() || "HA";
+  useEffect(() => {
+    void getCustomerSession().then((d) => setCustomer(d.customer)).catch(() => {});
+  }, []);
 
-  const fields: Array<{ key: ProfileKey; label: string; value: string }> = [
-    { key: "name", label: "Nama", value: profile.name },
-    {
-      key: "email",
-      label: "Email",
-      value: profile.email || "[Email belum diisi]",
-    },
-    {
-      key: "phone",
-      label: "Nomor WhatsApp",
-      value: profile.phone || "[Nomor resmi belum diisi]",
-    },
-    { key: "role", label: "Role", value: "Customer" },
-  ];
-
-  const changeValue = (key: ProfileKey, value: string) => {
-    if (key === "role") return;
-    setProfile((current) => ({ ...current, [key]: value }));
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(""); setMessage("");
+    if (!email.trim() || !password) { setError("Email dan kata sandi wajib diisi."); return; }
+    if (mode === "register") {
+      if (!name.trim()) { setError("Nama wajib diisi."); return; }
+      if (password.length < 8) { setError("Kata sandi minimal 8 karakter."); return; }
+    }
+    setLoading(true);
+    try {
+      const data = mode === "register"
+        ? await registerCustomer({ name: name.trim(), email: email.trim(), password, phone: phone.trim() })
+        : await loginCustomer({ email: email.trim(), password });
+      setCustomer(data.customer);
+      setPassword("");
+      setMessage(mode === "register" ? "Akun berhasil dibuat dan Anda sudah masuk." : "Berhasil masuk.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Gagal memproses.");
+    } finally { setLoading(false); }
   };
 
-  const toggleEdit = () => {
-    if (editing) {
-      setSaveNote("Perubahan profil tersimpan di sesi browser ini.");
-    }
-    setEditing((current) => !current);
+  const doLogout = async () => {
+    await logoutCustomer().catch(() => {});
+    setCustomer(null);
+    setMessage("Anda sudah keluar.");
   };
 
   return (
     <div className="container page">
       <PageHeader
-        eyebrow="Akun customer"
-        title="Profil Customer"
-        description="Data akun dan akses ke pesanan yang sudah dibuat."
+        eyebrow="Akun"
+        title={customer ? "Profil Saya" : (mode === "register" ? "Daftar Akun" : "Masuk")}
+        description={customer ? "Akun Anda tersimpan di database dan terhubung ke pesanan Anda." : "Masuk atau daftar agar riwayat dan status pesanan Anda tersimpan di akun Anda."}
       />
-      <div className="grid-2">
-        <div className="card">
-          <div className="row">
-            <div
-              className="cart-thumb"
-              style={{ width: 64, height: 64, flexBasis: 64, fontSize: 22 }}
-            >
-              {initials}
-            </div>
-            <div>
-              <div className="strong">{profile.name}</div>
-              <div className="small muted">Data contoh dari prototype</div>
-            </div>
-          </div>
-          <div style={{ marginTop: 20 }}>
-            {fields.map((field) => (
-              <div className="field" key={field.key}>
-                <label>{field.label}</label>
-                <input
-                  value={field.value}
-                  readOnly={!editing || field.key === "role"}
-                  onChange={(event) => changeValue(field.key, event.target.value)}
-                />
-              </div>
-            ))}
-          </div>
-          <button type="button" className="btn btn-primary" onClick={toggleEdit}>
-            {editing ? "Simpan Perubahan" : "Ubah Data Profil"}
-          </button>
-          <div style={{ marginTop: 14 }}>
-            <SampleNote>{saveNote}</SampleNote>
-          </div>
-        </div>
 
-        <div className="stack">
-          <div className="card">
-            <h3>Pesanan Saya</h3>
-            <p className="muted small">
-              Lihat status dan rincian pesanan terakhir Anda.
-            </p>
-            <Link to="/status" className="btn" style={{ marginTop: 12 }}>
-              Lihat Status Pesanan
-            </Link>
+      {message && <div className="note" style={{ marginBottom: 16 }}>{message}</div>}
+      {error && <div className="note note-danger" style={{ marginBottom: 16 }}>{error}</div>}
+
+      {customer ? (
+        <div className="card" style={{ maxWidth: 640 }}>
+          <div className="info-row"><span className="muted">Nama</span><strong>{customer.name || "-"}</strong></div>
+          <div className="info-row"><span className="muted">Email</span><strong>{customer.email}</strong></div>
+          <div className="info-row"><span className="muted">Nomor WhatsApp</span><strong>{customer.phone || "-"}</strong></div>
+          <div style={{ marginTop: 16, display: "flex", gap: 10, flexWrap: "wrap" }}>
+            <Link to="/status-pesanan" className="btn btn-primary">Lihat Pesanan Saya</Link>
+            <button type="button" className="btn" onClick={() => void doLogout()}>Keluar</button>
           </div>
-          <div className="card">
-            <h3>Akun & Keamanan</h3>
-            <p className="muted small">{accountNote}</p>
-            <button
-              type="button"
-              className="btn"
-              style={{ marginTop: 12 }}
-              onClick={() =>
-                setAccountNote(
-                  "Fitur pengelolaan akun memerlukan backend dan belum diaktifkan.",
-                )
-              }
-            >
-              Kelola Akun
-            </button>
-          </div>
-          <Link to="/" className="btn">
-            Kembali ke Beranda
-          </Link>
         </div>
-      </div>
+      ) : (
+        <div className="card login-card">
+          <div className="row" style={{ marginBottom: 16, gap: 8 }}>
+            <button type="button" className={`btn btn-small ${mode==="login"?"btn-primary":""}`} onClick={()=>setMode("login")}>Masuk</button>
+            <button type="button" className={`btn btn-small ${mode==="register"?"btn-primary":""}`} onClick={()=>setMode("register")}>Daftar</button>
+          </div>
+          <form onSubmit={submit}>
+            {mode === "register" && (
+              <div className="field">
+                <label htmlFor="cname">Nama</label>
+                <input id="cname" value={name} onChange={(e)=>setName(e.target.value)} placeholder="Nama Anda" autoComplete="name" />
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="cemail">Email</label>
+              <input id="cemail" type="email" value={email} onChange={(e)=>setEmail(e.target.value)} placeholder="nama@email.com" autoComplete="email" />
+            </div>
+            {mode === "register" && (
+              <div className="field">
+                <label htmlFor="cphone">Nomor WhatsApp (opsional)</label>
+                <input id="cphone" value={phone} onChange={(e)=>setPhone(e.target.value)} placeholder="08..." autoComplete="tel" />
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="cpass">Kata sandi</label>
+              <input id="cpass" type="password" value={password} onChange={(e)=>setPassword(e.target.value)} placeholder={mode==="register"?"Minimal 8 karakter":"Kata sandi"} autoComplete={mode==="register"?"new-password":"current-password"} />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={loading} style={{ width: "100%" }}>
+              {loading ? "Memproses..." : (mode==="register" ? "Daftar & Masuk" : "Masuk")}
+            </button>
+          </form>
+          <p className="small muted" style={{ marginTop: 12 }}>
+            {mode==="register" ? "Kata sandi disimpan aman (hash) di database. " : "Belum punya akun? Pilih Daftar. "}
+            Pesanan yang Anda buat saat login akan terhubung ke akun ini.
+          </p>
+        </div>
+      )}
     </div>
   );
 }

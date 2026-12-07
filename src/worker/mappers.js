@@ -66,6 +66,12 @@ export function toTransaction(row) {
     createdAtMs: row.created_at ?? 0,
     updatedAtMs: row.updated_at ?? 0,
     ownerUpdate: row.owner_update ?? "",
+    customerId: row.customer_id ?? "",
+    paidAt: row.paid_at ?? null,
+    hppTotal: row.hpp_total ?? null,
+    revenueTotal: row.revenue_total ?? null,
+    grossProfit: row.gross_profit ?? null,
+    inventoryAppliedAt: row.inventory_applied_at ?? null,
   };
 }
 
@@ -87,6 +93,19 @@ export function toOrder(row, tenantId) {
     channel: row.channel,
     updatedAtMs: row.updated_at ?? 0,
     ownerUpdate: row.owner_update ?? "",
+    customerId: row.customer_id ?? "",
+    paidAt: row.paid_at ?? null,
+    hppTotal: row.hpp_total ?? null,
+    revenueTotal: row.revenue_total ?? null,
+    grossProfit: row.gross_profit ?? null,
+    paymentProofKey: row.payment_proof_key ?? "",
+    paymentProofUploadedAt: row.payment_proof_uploaded_at ?? null,
+    paymentProofStatus: row.payment_proof_status ?? "",
+    paymentVerifiedBy: row.payment_verified_by ?? "",
+    paymentVerifiedAt: row.payment_verified_at ?? null,
+    paymentRejectionReason: row.payment_rejection_reason ?? "",
+    // Private proof is served only via authenticated owner endpoint; never expose public asset URL.
+    paymentProofUrl: "",
   };
 }
 

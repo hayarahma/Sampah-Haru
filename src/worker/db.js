@@ -11,6 +11,96 @@ export async function d1All(db, sql, ...params) {
   return result.results ?? [];
 }
 
+export async function d1Try(db, sql, ...params) {
+  try {
+    return await d1Run(db, sql, ...params);
+  } catch (error) {
+    const msg = String(error?.message || error);
+    if (/duplicate column name/i.test(msg) || /already exists/i.test(msg)) return { success: true, changes: 0 };
+    throw error;
+  }
+}
+
+let _schemaReady = false;
+export async function ensureRuntimeSchema(db) {
+  if (_schemaReady) return;
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS customers (
+      tenant_id TEXT NOT NULL, id TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
+      password_hash TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','disabled')),
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (tenant_id,id), UNIQUE (tenant_id,email),
+      FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE RESTRICT)`,
+    `CREATE TABLE IF NOT EXISTS customer_sessions (
+      tenant_id TEXT NOT NULL, id TEXT NOT NULL, customer_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL, revoked_at INTEGER,
+      PRIMARY KEY (tenant_id,id),
+      FOREIGN KEY (tenant_id,customer_id) REFERENCES customers(tenant_id,id) ON DELETE RESTRICT)`,
+    `CREATE TABLE IF NOT EXISTS order_status_history (
+      tenant_id TEXT NOT NULL, id TEXT NOT NULL, order_id TEXT NOT NULL,
+      from_status TEXT NOT NULL DEFAULT '', to_status TEXT NOT NULL,
+      actor_type TEXT NOT NULL DEFAULT 'system', actor_id TEXT NOT NULL DEFAULT '',
+      note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_id,id),
+      FOREIGN KEY (tenant_id,order_id) REFERENCES orders(tenant_id,id) ON DELETE RESTRICT)`,
+    `CREATE TABLE IF NOT EXISTS order_items (
+      tenant_id TEXT NOT NULL, id TEXT NOT NULL, order_id TEXT NOT NULL, product_id TEXT NOT NULL,
+      qty INTEGER NOT NULL, options TEXT NOT NULL DEFAULT '', subtotal INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL DEFAULT 0, product_name TEXT NOT NULL DEFAULT '', unit_price INTEGER NOT NULL DEFAULT 0,
+      line_total INTEGER NOT NULL DEFAULT 0, hpp_unit INTEGER, hpp_total INTEGER, recipe_snapshot_json TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (tenant_id,id))`,
+    `CREATE TABLE IF NOT EXISTS payments (
+      tenant_id TEXT NOT NULL, id TEXT NOT NULL, order_id TEXT NOT NULL, method TEXT NOT NULL DEFAULT '',
+      amount INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'Menunggu', reference TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL DEFAULT 0, provider TEXT NOT NULL DEFAULT 'dummy', external_id TEXT NOT NULL DEFAULT '',
+      raw_status TEXT NOT NULL DEFAULT '', verified_at INTEGER, idempotency_key TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (tenant_id,id))`,
+    `CREATE INDEX IF NOT EXISTS idx_customers_tenant_email ON customers(tenant_id,email)`,
+    `CREATE INDEX IF NOT EXISTS idx_customer_sessions_lookup ON customer_sessions(tenant_id,customer_id,expires_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(tenant_id,order_id,created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_orders_tenant_customer ON orders(tenant_id,customer_id,created_at)`,
+  ];
+  for (const sql of statements) await d1Try(db, sql);
+  const alters = [
+    "ALTER TABLE orders ADD COLUMN customer_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN payment_provider TEXT NOT NULL DEFAULT 'dummy'",
+    "ALTER TABLE orders ADD COLUMN payment_external_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN paid_at INTEGER",
+    "ALTER TABLE orders ADD COLUMN subtotal INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE orders ADD COLUMN hpp_total INTEGER",
+    "ALTER TABLE orders ADD COLUMN revenue_total INTEGER",
+    "ALTER TABLE orders ADD COLUMN gross_profit INTEGER",
+    "ALTER TABLE orders ADD COLUMN inventory_applied_at INTEGER",
+    "ALTER TABLE orders ADD COLUMN cancelled_at INTEGER",
+    "ALTER TABLE order_items ADD COLUMN product_name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE order_items ADD COLUMN unit_price INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE order_items ADD COLUMN line_total INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE order_items ADD COLUMN hpp_unit INTEGER",
+    "ALTER TABLE order_items ADD COLUMN hpp_total INTEGER",
+    "ALTER TABLE order_items ADD COLUMN recipe_snapshot_json TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE payments ADD COLUMN provider TEXT NOT NULL DEFAULT 'dummy'",
+    "ALTER TABLE payments ADD COLUMN external_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE payments ADD COLUMN raw_status TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE payments ADD COLUMN verified_at INTEGER",
+    "ALTER TABLE payments ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE ingredients ADD COLUMN cost_per_unit INTEGER",
+    "ALTER TABLE products ADD COLUMN cost_price INTEGER",
+    "ALTER TABLE tenant_settings ADD COLUMN qris_image_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_settings ADD COLUMN qris_merchant_name TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_settings ADD COLUMN qris_instructions TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_settings ADD COLUMN qris_enabled INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE orders ADD COLUMN payment_proof_key TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN payment_proof_uploaded_at INTEGER",
+    "ALTER TABLE orders ADD COLUMN payment_proof_status TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN payment_verified_by TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE orders ADD COLUMN payment_verified_at INTEGER",
+    "ALTER TABLE orders ADD COLUMN payment_rejection_reason TEXT NOT NULL DEFAULT ''",
+  ];
+  for (const sql of alters) await d1Try(db, sql);
+  _schemaReady = true;
+}
+
 export async function d1First(db, sql, ...params) {
   return (await bind(db.prepare(sql), params).first()) ?? null;
 }

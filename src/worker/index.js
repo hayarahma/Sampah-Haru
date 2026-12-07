@@ -3,6 +3,7 @@
 
 import {
   createOwnerToken,
+  hashPassword,
   newId,
   verifyOwnerToken,
   verifyPassword,
@@ -18,6 +19,8 @@ import {
   d1Batch,
   d1First,
   d1Run,
+  d1Try,
+  ensureRuntimeSchema,
   resolveTenant,
 } from "./db.js";
 import {
@@ -38,7 +41,7 @@ import {
   toResellerShipment,
   toTransaction,
 } from "./mappers.js";
-import { getR2Asset, putR2Asset, scopedAssetKey } from "./assets.js";
+import { getR2Asset, putR2Asset, scopedAssetKey, putPrivateR2Asset, getPrivateR2Asset } from "./assets.js";
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
 
@@ -52,6 +55,11 @@ function json(data, status = 200, cors = {}) {
     },
   });
 }
+
+const CUSTOMER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const ALLOWED_ORDER_STATUS = new Set(["Menunggu Pembayaran","Disiapkan Barista","Diproses","Selesai","Batal"]);
+const PAID_LIKE = new Set(["Lunas"]);
+
 
 function rawId(value) {
   return String(value ?? "").trim().replace(/^#/, "");
@@ -233,7 +241,11 @@ export default {
         if (pathTenant !== tenantId) {
           return json({ error: "Aset tidak ditemukan." }, 404, cors);
         }
-        const object = await getR2Asset(env, tenantId, assetMatch[2]);
+        const rawKey = decodeURIComponent(assetMatch[2]);
+        if (rawKey.includes('/private/')) {
+          return json({ error: "Aset tidak ditemukan." }, 404, cors);
+        }
+        const object = await getR2Asset(env, tenantId, rawKey, { allowPrivate: false });
         if (!object) return json({ error: "Aset tidak ditemukan." }, 404, cors);
         return new Response(object.body, {
           headers: {
@@ -244,6 +256,176 @@ export default {
         });
       }
 
+      async function ownerCount() {
+        const row = await d1First(
+          db,
+          "SELECT COUNT(*) AS count FROM tenant_members WHERE tenant_id = ? AND status = 'active'",
+          tenantId,
+        );
+        return Number(row?.count ?? 0);
+      }
+
+      function normalizeEmail(value) {
+        return String(value ?? "").trim().toLowerCase();
+      }
+
+      function validEmail(email) {
+        return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+      }
+      function normalizePhone(value) {
+        return String(value||'').replace(/\D/g,'').replace(/^0/,'62');
+      }
+
+      async function ownerState(auth) {
+        const rows = await d1All(
+          db,
+          `SELECT tm.user_id AS id, u.email, u.name, tm.role, tm.created_at
+           FROM tenant_members tm
+           JOIN users u ON u.id = tm.user_id
+           WHERE tm.tenant_id = ? AND tm.status = 'active' AND u.status = 'active'
+           ORDER BY tm.created_at ASC, u.email ASC`,
+          tenantId,
+        );
+        return {
+          canRegister: rows.length === 0,
+          maxOwners: 5,
+          currentUserId: auth?.user?.id ?? null,
+          owners: rows.map((row) => ({
+            id: row.id,
+            email: row.email,
+            name: row.name ?? "",
+            role: row.role,
+            createdAt: row.created_at,
+            isCurrent: row.id === (auth?.user?.id ?? ""),
+          })),
+        };
+      }
+
+      async function createSessionToken(user, member, secret) {
+        const jti = newId();
+        const exp = Date.now() + TOKEN_TTL_MS;
+        await d1Run(
+          db,
+          `INSERT INTO owner_sessions (id, tenant_id, user_id, expires_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, NULL, ?)`,
+          jti,
+          tenantId,
+          user.id,
+          exp,
+          Date.now(),
+        );
+        return createOwnerToken(
+          { v: 2, uid: user.id, tid: tenantId, role: member.role, exp, jti },
+          secret,
+        );
+      }
+
+      async function createCustomerSessionToken(customer, secret) {
+        const jti = newId();
+        const exp = Date.now() + CUSTOMER_TOKEN_TTL_MS;
+        await d1Run(
+          db,
+          `INSERT INTO customer_sessions (id, tenant_id, customer_id, expires_at, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, NULL, ?)`,
+          jti, tenantId, customer.id, exp, Date.now(),
+        );
+        return createOwnerToken({ v: 3, kind: "customer", cid: customer.id, tid: tenantId, exp, jti }, secret);
+      }
+
+      async function requireCustomer(request) {
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) return null;
+        const header = request.headers.get("Authorization") || "";
+        const token = header.startsWith("Bearer ") ? header.slice(7) : "";
+        const claims = await verifyOwnerToken(token, secret);
+        if (!claims || claims.tid !== tenantId || claims.kind !== "customer") return null;
+        const session = await d1First(db, "SELECT * FROM customer_sessions WHERE tenant_id=? AND id=? AND customer_id=?", tenantId, claims.jti, claims.cid);
+        if (!session || session.revoked_at !== null || Number(session.expires_at) <= Date.now()) return null;
+        const customer = await d1First(db, "SELECT * FROM customers WHERE tenant_id=? AND id=? AND status='active'", tenantId, claims.cid);
+        if (!customer) return null;
+        return { claims, session, customer };
+      }
+
+      async function logOrderStatus(orderId, fromStatus, toStatus, actorType, actorId, note = "") {
+        await d1Run(db,
+          `INSERT INTO order_status_history (tenant_id,id,order_id,from_status,to_status,actor_type,actor_id,note,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?)`,
+          tenantId, newId("osh-"), rawId(orderId), String(fromStatus||""), String(toStatus||""), actorType, String(actorId||""), String(note||""), Date.now());
+      }
+
+      async function computeHppForItems(items) {
+        // Returns { hppTotal, perLine } using current recipe+ingredient cost; caller snapshots result.
+        let hppTotal = 0;
+        const perLine = [];
+        for (const line of items) {
+          const recipeRows = await d1All(db,
+            `SELECT r.ingredient_id, r.amount, r.unit, i.name, i.cost_per_unit
+             FROM recipes r LEFT JOIN ingredients i ON i.tenant_id=r.tenant_id AND i.id=r.ingredient_id
+             WHERE r.tenant_id=? AND r.product_id=?`, tenantId, line.productId);
+          let unitHpp = 0;
+          const snapshot = recipeRows.map(r => {
+            const amount = Number(r.amount||0);
+            const cost = Number(r.cost_per_unit ?? 0);
+            const lineCost = amount * cost;
+            unitHpp += lineCost;
+            return { ingredientId: r.ingredient_id, name: r.name || r.ingredient_id, amount, unit: r.unit, costPerUnit: r.cost_per_unit ?? null, lineCost };
+          });
+          const lineHpp = unitHpp * Number(line.qty||0);
+          // if no recipe/cost info, hpp is null (unknown) rather than fake zero
+          const hasRecipe = recipeRows.length > 0;
+          const hasCost = recipeRows.some(r => r.cost_per_unit !== null && r.cost_per_unit !== undefined);
+          const finalUnit = (hasRecipe && hasCost) ? unitHpp : null;
+          const finalLine = (hasRecipe && hasCost) ? lineHpp : null;
+          if (finalLine != null) hppTotal += finalLine;
+          perLine.push({ productId: line.productId, qty: Number(line.qty||0), hppUnit: finalUnit, hppTotal: finalLine, recipeSnapshot: snapshot, hasRecipe, hasCost });
+        }
+        const anyKnown = perLine.some(p => p.hppTotal != null);
+        return { hppTotal: anyKnown ? hppTotal : null, perLine, incomplete: perLine.some(p => !p.hasRecipe || !p.hasCost) };
+      }
+
+      async function applyInventoryDeduction(orderId, items, timeLabel) {
+        // idempotent: stock_movements primary key prevents double insert; we also mark order.
+        const statements = [];
+        for (const line of items) {
+          const recipeRows = await d1All(db,
+            "SELECT ingredient_id, amount, unit FROM recipes WHERE tenant_id=? AND product_id=?", tenantId, line.productId);
+          for (const item of recipeRows) {
+            const amount = Number(item.amount) * Number(line.qty);
+            const moveId = `SM-${rawId(orderId)}-${item.ingredient_id}`;
+            const exists = await d1First(db, "SELECT id FROM stock_movements WHERE tenant_id=? AND id=?", tenantId, moveId);
+            if (exists) continue;
+            statements.push({ sql: "UPDATE ingredients SET stock = MAX(0, stock - ?) WHERE tenant_id=? AND id=?", params: [amount, tenantId, item.ingredient_id] });
+            statements.push({ sql: `INSERT INTO stock_movements (tenant_id,id,time,ingredient_id,change_amount,source,note) VALUES (?,?,?,?,?,?,?)`,
+              params: [tenantId, moveId, timeLabel, item.ingredient_id, -amount, `#${rawId(orderId)}`, "Potong stok otomatis setelah pembayaran lunas (berdasarkan resep)"] });
+          }
+        }
+        if (statements.length) await d1Batch(db, statements);
+        await d1Try(db, "UPDATE orders SET inventory_applied_at=? WHERE tenant_id=? AND id=? AND inventory_applied_at IS NULL", Date.now(), tenantId, rawId(orderId));
+        return statements.length > 0;
+      }
+
+      async function restockInventoryForCancellation(orderId, items, timeLabel) {
+        const statements = [];
+        for (const line of items) {
+          const recipeRows = await d1All(db,
+            "SELECT ingredient_id, amount, unit FROM recipes WHERE tenant_id=? AND product_id=?", tenantId, line.productId);
+          for (const item of recipeRows) {
+            const amount = Number(item.amount) * Number(line.qty);
+            const moveId = `SM-CANCEL-${rawId(orderId)}-${item.ingredient_id}`;
+            const exists = await d1First(db, "SELECT id FROM stock_movements WHERE tenant_id=? AND id=?", tenantId, moveId);
+            if (exists) continue;
+            // only restock if deduction happened
+            const deducted = await d1First(db, "SELECT id FROM stock_movements WHERE tenant_id=? AND id=?", tenantId, `SM-${rawId(orderId)}-${item.ingredient_id}`);
+            if (!deducted) continue;
+            statements.push({ sql: "UPDATE ingredients SET stock = stock + ? WHERE tenant_id=? AND id=?", params: [amount, tenantId, item.ingredient_id] });
+            statements.push({ sql: `INSERT INTO stock_movements (tenant_id,id,time,ingredient_id,change_amount,source,note) VALUES (?,?,?,?,?,?,?)`,
+              params: [tenantId, moveId, timeLabel, item.ingredient_id, amount, `#${rawId(orderId)}`, "Pengembalian stok karena pesanan dibatalkan setelah stok dipotong"] });
+          }
+        }
+        if (statements.length) await d1Batch(db, statements);
+        return statements.length > 0;
+      }
+
       // 1. Health
       if (path === "/api/health" && method === "GET") {
         return json({
@@ -251,13 +433,92 @@ export default {
           database: "D1",
           paymentMode: context.settings.paymentMode,
           demoOwner: false,
+          ownerCount: await ownerCount(),
         }, 200, cors);
+      }
+
+      // Public payment settings (QRIS) for tenant
+      if (path === "/api/payment-settings" && method === "GET") {
+        const s = await d1First(db, "SELECT * FROM tenant_settings WHERE tenant_id=?", tenantId);
+        const key = s?.qris_image_key || "";
+        return json({
+          paymentSettings: {
+            qrisEnabled: Boolean(s?.qris_enabled),
+            qrisMerchantName: s?.qris_merchant_name || "",
+            qrisInstructions: s?.qris_instructions || "Scan QRIS, bayar sesuai total, lalu unggah bukti transfer.",
+            qrisImageUrl: key ? assetUrl(tenantId, key) : "",
+            paymentMode: s?.payment_mode || context.settings.paymentMode || "manual_qris",
+          }
+        }, 200, cors);
+      }
+
+      // --- Customer auth (tenant-scoped, stored in D1) ---
+      if (path === "/api/customer/register" && method === "POST") {
+        const body = await readJson(request);
+        const email = normalizeEmail(body.email);
+        const password = String(body.password ?? "");
+        const name = String(body.name ?? "").trim();
+        const phone = String(body.phone ?? "").trim();
+        if (!name) return json({ error: "Nama wajib diisi." }, 400, cors);
+        if (!validEmail(email)) return json({ error: "Email tidak valid." }, 400, cors);
+        if (password.length < 8) return json({ error: "Kata sandi minimal 8 karakter." }, 400, cors);
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) return json({ error: "Autentikasi belum dikonfigurasi." }, 500, cors);
+        const exists = await d1First(db, "SELECT id FROM customers WHERE tenant_id=? AND email=? COLLATE NOCASE", tenantId, email);
+        if (exists) return json({ error: "Email sudah terdaftar. Silakan masuk." }, 409, cors);
+        const id = newId("cus-");
+        const passwordHash = await hashPassword(password);
+        const now = Date.now();
+        await d1Run(db, `INSERT INTO customers (tenant_id,id,email,password_hash,name,phone,status,created_at,updated_at) VALUES (?,?,?,?,?,?, 'active',?,?)`,
+          tenantId, id, email, passwordHash, name, phone, now, now);
+        const customer = { id, email, name, phone };
+        const token = await createCustomerSessionToken(customer, secret);
+        return json({ token, customer }, 201, cors);
+      }
+
+      if (path === "/api/customer/login" && method === "POST") {
+        const body = await readJson(request);
+        const email = normalizeEmail(body.email);
+        const password = String(body.password ?? "");
+        if (!email || !password) return json({ error: "Email dan kata sandi wajib diisi." }, 400, cors);
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) return json({ error: "Autentikasi belum dikonfigurasi." }, 500, cors);
+        const row = await d1First(db, "SELECT * FROM customers WHERE tenant_id=? AND email=? COLLATE NOCASE AND status='active'", tenantId, email);
+        if (!row || !(await verifyPassword(password, row.password_hash))) {
+          return json({ error: "Email atau kata sandi tidak valid." }, 401, cors);
+        }
+        const customer = { id: row.id, email: row.email, name: row.name, phone: row.phone };
+        const token = await createCustomerSessionToken(customer, secret);
+        return json({ token, customer }, 200, cors);
+      }
+
+      if (path === "/api/customer/session" && method === "GET") {
+        const auth = await requireCustomer(request);
+        if (!auth) return json({ error: "Sesi customer tidak valid." }, 401, cors);
+        const c = auth.customer;
+        return json({ customer: { id: c.id, email: c.email, name: c.name, phone: c.phone } }, 200, cors);
+      }
+
+      if (path === "/api/customer/logout" && method === "POST") {
+        const auth = await requireCustomer(request);
+        if (auth) {
+          await d1Run(db, "UPDATE customer_sessions SET revoked_at=? WHERE tenant_id=? AND id=? AND revoked_at IS NULL", Date.now(), tenantId, auth.session.id);
+        }
+        return json({ ok: true }, 200, cors);
+      }
+
+      // Customer's own orders (server-side scoped)
+      if (path === "/api/customer/orders" && method === "GET") {
+        const auth = await requireCustomer(request);
+        if (!auth) return json({ error: "Sesi customer tidak valid." }, 401, cors);
+        const rows = await d1All(db, "SELECT * FROM orders WHERE tenant_id=? AND customer_id=? ORDER BY created_at DESC, id DESC", tenantId, auth.customer.id);
+        return json({ orders: rows.map((row) => toOrder(row, tenantId)) }, 200, cors);
       }
 
       // 2. Login Owner
       if (path === "/api/owner/login" && method === "POST") {
         const body = await readJson(request);
-        const email = String(body.email ?? "").trim();
+        const email = normalizeEmail(body.email);
         const password = String(body.password ?? "");
         if (!email || !password) {
           return json({ error: "Email dan kata sandi wajib diisi." }, 400, cors);
@@ -295,30 +556,99 @@ export default {
         );
         if (!tenant) return json({ error: "Tenant tidak aktif." }, 403, cors);
 
-        const jti = newId();
-        const exp = Date.now() + TOKEN_TTL_MS;
+        const token = await createSessionToken(user, member, secret);
+        return json({ token, demo: false, email: user.email }, 200, cors);
+      }
+
+      // 2b. Status pendaftaran Owner pertama
+      if (path === "/api/owner/registration-status" && method === "GET") {
+        return json({ canRegister: (await ownerCount()) === 0, maxOwners: 5 }, 200, cors);
+      }
+
+      // 2c. Daftarkan Owner pertama hanya jika tenant belum punya akun owner aktif
+      if (path === "/api/owner/register-first" && method === "POST") {
+        const body = await readJson(request);
+        const email = normalizeEmail(body.email);
+        const password = String(body.password ?? "");
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) {
+          return json({ error: "Autentikasi belum dikonfigurasi." }, 500, cors);
+        }
+        if (!validEmail(email)) {
+          return json({ error: "Email tidak valid." }, 400, cors);
+        }
+        if (password.length < 8) {
+          return json({ error: "Kata sandi minimal 8 karakter." }, 400, cors);
+        }
+        if ((await ownerCount()) > 0) {
+          return json({ error: "Akun Owner sudah terdaftar. Silakan masuk." }, 409, cors);
+        }
+
+        const existingUser = await d1First(
+          db,
+          "SELECT id FROM users WHERE email = ? COLLATE NOCASE",
+          email,
+        );
+        const userId = existingUser?.id || newId("usr-");
+        const passwordHash = await hashPassword(password);
+        const now = Date.now();
+
+        // Guard race condition: only register first when still zero active owners.
+        const countNow = await ownerCount();
+        if (countNow > 0) {
+          return json({ error: "Akun Owner sudah terdaftar. Silakan masuk." }, 409, cors);
+        }
+
+        if (existingUser) {
+          // Email sudah ada secara global. Jangan menimpa password tanpa verifikasi.
+          if (!(await verifyPassword(password, existingUser.password_hash))) {
+            return json({ error: "Email ini sudah terdaftar. Masukkan kata sandi yang sama dengan akun tersebut, atau gunakan email lain." }, 409, cors);
+          }
+          await d1Run(db, "UPDATE users SET status = 'active' WHERE id = ?", userId);
+        } else {
+          await d1Run(
+            db,
+            `INSERT INTO users (id, email, password_hash, name, status, created_at)
+             VALUES (?, ?, ?, ?, 'active', ?)`,
+            userId,
+            email,
+            passwordHash,
+            "Owner",
+            now,
+          );
+        }
         await d1Run(
           db,
-          `INSERT INTO owner_sessions (id, tenant_id, user_id, expires_at, revoked_at, created_at)
-           VALUES (?, ?, ?, ?, NULL, ?)`,
-          jti,
+          `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at)
+           SELECT ?, ?, 'owner', 'active', ?
+           WHERE (SELECT COUNT(*) FROM tenant_members WHERE tenant_id = ? AND status = 'active') = 0
+           ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = 'owner', status = 'active'`,
           tenantId,
-          user.id,
-          exp,
-          Date.now(),
+          userId,
+          now,
+          tenantId,
+        );;
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.registered_first', 'tenant_members', ?)`,
+          newId("log-"),
+          tenantId,
+          userId,
+          now,
         );
-        const token = await createOwnerToken(
-          { v: 2, uid: user.id, tid: tenantId, role: member.role, exp, jti },
-          secret,
-        );
-        return json({ token, demo: false }, 200, cors);
+
+        const member = { role: "owner" };
+        const user = { id: userId, email };
+        const token = await createSessionToken(user, member, secret);
+        return json({ token, demo: false, email }, 201, cors);
       }
 
       // 3. Sesi Owner + logout pencabutan token
       if (path === "/api/owner/session" && method === "GET") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
-        return json({ ok: true, demo: false }, 200, cors);
+        return json({ ok: true, demo: false, email: auth.user.email }, 200, cors);
       }
       if (path === "/api/owner/logout" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
@@ -331,6 +661,169 @@ export default {
           tenantId,
         );
         return json({ ok: true }, 200, cors);
+      }
+
+      // 3b. Kelola akun owner tenant (maks 5)
+      if (path === "/api/owner/accounts" && method === "GET") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        return json(await ownerState(auth), 200, cors);
+      }
+
+      if (path === "/api/owner/accounts" && method === "POST") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const body = await readJson(request);
+        const email = normalizeEmail(body.email);
+        const password = String(body.password ?? "");
+        if (!validEmail(email)) return json({ error: "Email tidak valid." }, 400, cors);
+        if (password.length < 8) return json({ error: "Kata sandi minimal 8 karakter." }, 400, cors);
+
+        const count = await ownerCount();
+        if (count >= 5) {
+          return json({ error: "Maksimal 5 akun Owner aktif per tenant. Hapus akun lain dulu sebelum menambah." }, 409, cors);
+        }
+
+        const existingUser = await d1First(db, "SELECT * FROM users WHERE email = ? COLLATE NOCASE", email);
+        if (existingUser) {
+          const existingMember = await d1First(
+            db,
+            "SELECT * FROM tenant_members WHERE tenant_id = ? AND user_id = ?",
+            tenantId,
+            existingUser.id,
+          );
+          if (existingMember?.status === "active") {
+            return json({ error: "Email ini sudah terdaftar sebagai Owner aktif." }, 409, cors);
+          }
+        }
+
+        const userId = existingUser?.id || newId("usr-");
+        const passwordHash = await hashPassword(password);
+        const now = Date.now();
+        if (existingUser) {
+          await d1Run(
+            db,
+            "UPDATE users SET password_hash = ?, status = 'active' WHERE id = ?",
+            passwordHash,
+            userId,
+          );
+        } else {
+          await d1Run(
+            db,
+            `INSERT INTO users (id, email, password_hash, name, status, created_at)
+             VALUES (?, ?, ?, ?, 'active', ?)`,
+            userId,
+            email,
+            passwordHash,
+            "Owner",
+            now,
+          );
+        }
+        await d1Run(
+          db,
+          `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at)
+           VALUES (?, ?, 'owner', 'active', ?)
+           ON CONFLICT(tenant_id, user_id) DO UPDATE SET role = 'owner', status = 'active'`,
+          tenantId,
+          userId,
+          now,
+        );
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.created', ?, ?)`,
+          newId("log-"),
+          tenantId,
+          auth.user.id,
+          userId,
+          now,
+        );
+        return json(await ownerState(auth), 201, cors);
+      }
+
+      const ownerDeleteMatch = path.match(/^\/api\/owner\/accounts\/([^/]+)$/);
+      if (ownerDeleteMatch && method === "DELETE") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const targetUserId = decodeURIComponent(ownerDeleteMatch[1]);
+        if (targetUserId === auth.user.id) {
+          return json({ error: "Akun yang sedang dipakai login tidak bisa dihapus." }, 400, cors);
+        }
+        const count = await ownerCount();
+        if (count <= 1) {
+          return json({ error: "Owner terakhir tidak bisa dihapus agar toko tidak terkunci." }, 400, cors);
+        }
+        const target = await d1First(
+          db,
+          "SELECT * FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active'",
+          tenantId,
+          targetUserId,
+        );
+        if (!target) return json({ error: "Akun Owner tidak ditemukan." }, 404, cors);
+
+        await d1Run(
+          db,
+          "UPDATE tenant_members SET status = 'disabled' WHERE tenant_id = ? AND user_id = ?",
+          tenantId,
+          targetUserId,
+        );
+        await d1Run(
+          db,
+          "UPDATE owner_sessions SET revoked_at = ? WHERE tenant_id = ? AND user_id = ? AND revoked_at IS NULL",
+          Date.now(),
+          tenantId,
+          targetUserId,
+        );
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.disabled', ?, ?)`,
+          newId("log-"),
+          tenantId,
+          auth.user.id,
+          targetUserId,
+          Date.now(),
+        );
+        return json(await ownerState(auth), 200, cors);
+      }
+
+      if (path === "/api/owner/change-password" && method === "POST") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const body = await readJson(request);
+        const currentPassword = String(body.currentPassword ?? "");
+        const newPassword = String(body.newPassword ?? "");
+        if (!currentPassword || !newPassword) {
+          return json({ error: "Password lama dan password baru wajib diisi." }, 400, cors);
+        }
+        if (newPassword.length < 8) {
+          return json({ error: "Kata sandi baru minimal 8 karakter." }, 400, cors);
+        }
+        const user = await d1First(db, "SELECT * FROM users WHERE id = ?", auth.user.id);
+        if (!user || !(await verifyPassword(currentPassword, user.password_hash))) {
+          return json({ error: "Password lama tidak sesuai." }, 401, cors);
+        }
+        const nextHash = await hashPassword(newPassword);
+        await d1Run(db, "UPDATE users SET password_hash = ? WHERE id = ?", nextHash, auth.user.id);
+        await d1Run(
+          db,
+          "UPDATE owner_sessions SET revoked_at = ? WHERE tenant_id = ? AND user_id = ? AND revoked_at IS NULL AND id != ?",
+          Date.now(),
+          tenantId,
+          auth.user.id,
+          auth.claims.jti,
+        );
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.password_changed', ?, ?)`,
+          newId("log-"),
+          tenantId,
+          auth.user.id,
+          auth.user.id,
+          Date.now(),
+        );
+        return json({ ok: true, message: "Kata sandi berhasil diubah." }, 200, cors);
       }
 
       // 4 & 5. Bootstrap
@@ -486,10 +979,6 @@ export default {
         if (!auth) return unauthorized(cors);
         const id = decodeURIComponent(match[1]);
         const body = await readJson(request);
-        const stock = Number(body.stock);
-        if (!Number.isFinite(stock) || stock < 0) {
-          return json({ error: "Stok harus berupa angka non-negatif." }, 400, cors);
-        }
         const existing = await d1First(
           db,
           "SELECT * FROM ingredients WHERE tenant_id = ? AND id = ?",
@@ -497,6 +986,15 @@ export default {
           id,
         );
         if (!existing) return json({ error: "Bahan tidak ditemukan." }, 404, cors);
+        let stock;
+        if (body.delta !== undefined) {
+          const delta = Number(body.delta);
+          if (!Number.isFinite(delta) || delta === 0) return json({ error: "Delta stok tidak valid." }, 400, cors);
+          stock = Math.max(0, Number(existing.stock) + delta);
+        } else {
+          stock = Number(body.stock);
+          if (!Number.isFinite(stock) || stock < 0) return json({ error: "Stok harus berupa angka non-negatif." }, 400, cors);
+        }
         const delta = stock - existing.stock;
         const statements = [
           {
@@ -597,30 +1095,16 @@ export default {
         if (!Array.isArray(body.items) || body.items.length === 0) {
           return json({ error: "Keranjang masih kosong." }, 400, cors);
         }
+        const custAuth = await requireCustomer(request);
+        const customerId = custAuth?.customer?.id || "";
 
         const enriched = [];
         for (const line of body.items) {
-          const product = await d1First(
-            db,
-            "SELECT * FROM products WHERE tenant_id = ? AND id = ?",
-            tenantId,
-            line.productId,
-          );
-          if (!product || !product.available) {
-            return json({ error: `Produk tidak tersedia: ${line.productId}` }, 400, cors);
-          }
+          const product = await d1First(db, "SELECT * FROM products WHERE tenant_id = ? AND id = ?", tenantId, line.productId);
+          if (!product || !product.available) return json({ error: `Produk tidak tersedia: ${line.productId}` }, 400, cors);
           const qty = Number(line.qty);
-          if (!Number.isInteger(qty) || qty < 1) {
-            return json({ error: "Jumlah produk tidak valid." }, 400, cors);
-          }
-          enriched.push({
-            productId: product.id,
-            name: product.name,
-            qty,
-            options: String(line.options ?? "Standar"),
-            price: product.price,
-            subtotal: product.price * qty,
-          });
+          if (!Number.isInteger(qty) || qty < 1) return json({ error: "Jumlah produk tidak valid." }, 400, cors);
+          enriched.push({ productId: product.id, name: product.name, qty, options: String(line.options ?? "Standar"), price: Number(product.price), subtotal: Number(product.price) * qty });
         }
 
         const id = await nextOrderId(env, tenantId);
@@ -633,115 +1117,96 @@ export default {
           customerNote ? `Catatan: ${customerNote}` : "Tidak ada catatan khusus dari customer.",
           pickupLabel ? `Pengambilan: ${pickupLabel}` : "",
           `Sumber: ${channel}`,
-        ]
-          .filter(Boolean)
-          .join(" • ");
+        ].filter(Boolean).join(" • ");
         const reference = paymentLabel.toLowerCase().includes("tunai")
           ? `TUNAI-${Date.now()}`
           : `DUMMY-${paymentLabel.replace(/\s+/g, "").toUpperCase()}-${Date.now()}`;
-        const order = {
-          id: `#${id}`,
-          customer: String(body.customer).trim(),
-          phone: String(body.phone).trim(),
-          payment: paymentLabel,
-          items: enriched,
-          total,
-          status: "Menunggu Pembayaran",
-          paymentStatus: "Menunggu",
-          note: keterangan,
-          channel,
-          createdAtMs: Date.now(),
-          paymentReference: reference,
-        };
+        const now = Date.now();
+        const order = { id: `#${id}`, customer: String(body.customer).trim(), phone: String(body.phone).trim(), payment: paymentLabel,
+          items: enriched, total, status: "Menunggu Pembayaran", paymentStatus: "Menunggu", note: keterangan, channel, createdAtMs: now, paymentReference: reference };
         order.whatsappLink = buildWhatsappLink(order, context.settings);
 
-        await d1Run(
-          db,
-          `INSERT INTO orders
+        const statements = [
+          { sql: `INSERT INTO orders
             (tenant_id, id, date, customer, phone, channel, items_label, items_json,
              payment, total, payment_status, order_status, payment_reference,
-             whatsapp_link, note, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          tenantId,
-          id,
-          "Baru saja",
-          order.customer,
-          order.phone,
-          channel,
-          enriched.map((line) => `${line.qty}x ${line.name}`).join(", "),
-          JSON.stringify(enriched),
-          order.payment,
-          order.total,
-          order.paymentStatus,
-          order.status,
-          reference,
-          order.whatsappLink,
-          keterangan,
-          order.createdAtMs,
-        );
-        const row = await d1First(
-          db,
-          "SELECT * FROM orders WHERE tenant_id = ? AND id = ?",
-          tenantId,
-          id,
-        );
+             whatsapp_link, note, created_at, updated_at, customer_id, payment_provider, subtotal)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'dummy', ?)`,
+            params: [tenantId, id, "Baru saja", order.customer, order.phone, channel,
+              enriched.map((line) => `${line.qty}x ${line.name}`).join(", "), JSON.stringify(enriched),
+              order.payment, order.total, order.paymentStatus, order.status, reference,
+              order.whatsappLink, keterangan, now, now, customerId, total] },
+          { sql: `INSERT INTO order_status_history (tenant_id,id,order_id,from_status,to_status,actor_type,actor_id,note,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+            params: [tenantId, newId("osh-"), id, "", "Menunggu Pembayaran", "customer", customerId || "guest", "Pesanan dibuat", now] },
+        ];
+        for (const line of enriched) {
+          statements.push({ sql: `INSERT INTO order_items (tenant_id,id,order_id,product_id,qty,options,subtotal,created_at,product_name,unit_price,line_total)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,id) DO NOTHING`,
+            params: [tenantId, newId("oi-"), id, line.productId, line.qty, line.options, line.subtotal, now, line.name, line.price, line.subtotal] });
+        }
+        await d1Batch(db, statements);
+        const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
         return json({ order: toOrder(row, tenantId) }, 201, cors);
       }
 
-      // 12. Konfirmasi pembayaran dummy + potong stok atomik
+      // 12. Konfirmasi pembayaran (dummy gateway) + snapshot HPP + potong stok atomik/idempotent
       match = path.match(/^\/api\/orders\/([^/]+)\/pay$/);
       if (match && method === "POST") {
         const id = rawId(decodeURIComponent(match[1]));
-        const existing = await d1First(
-          db,
-          "SELECT * FROM orders WHERE tenant_id = ? AND id = ?",
-          tenantId,
-          id,
-        );
+        const existing = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
         if (!existing) return json({ error: "Pesanan tidak ditemukan." }, 404, cors);
-        if (existing.payment_status === "Lunas") {
-          return json({
-            order: toOrder(existing, tenantId),
-            movements: [],
-            message: "Pembayaran sudah dikonfirmasi sebelumnya.",
-          }, 200, cors);
+
+        const items = parseItems(existing);
+        const wasPaid = existing.payment_status === "Lunas";
+        const now = Date.now();
+
+        let hppTotal = existing.hpp_total;
+        let grossProfit = existing.gross_profit;
+        let revenueTotal = existing.revenue_total;
+        const needsSnapshot = (hppTotal === null || hppTotal === undefined) && !existing.inventory_applied_at;
+        let perLine = [];
+        if (needsSnapshot) {
+          try {
+            const hpp = await computeHppForItems(items);
+            perLine = hpp.perLine;
+            hppTotal = hpp.hppTotal; // null if recipe/cost missing -> do NOT fake
+            revenueTotal = Number(existing.total || 0);
+            grossProfit = (hppTotal == null) ? null : (revenueTotal - hppTotal);
+          } catch (e) {
+            // Missing cost columns / incomplete schema: do not fake HPP.
+            hppTotal = null; grossProfit = null; revenueTotal = Number(existing.total || 0);
+          }
+        } else {
+          revenueTotal = existing.revenue_total ?? Number(existing.total || 0);
+          grossProfit = existing.gross_profit ?? ((hppTotal == null) ? null : (revenueTotal - Number(hppTotal)));
         }
 
-        const statements = await deductionStatements(
-          env,
-          tenantId,
-          id,
-          parseItems(existing),
-          "Baru saja",
-        );
-        const updatedOrder = {
-          ...toOrder(existing, tenantId),
-          paymentStatus: "Lunas",
-          status: "Disiapkan Barista",
-        };
-        updatedOrder.whatsappLink = buildWhatsappLink(updatedOrder, context.settings);
-        statements.push({
-          sql: `UPDATE orders SET payment_status = 'Lunas', order_status = ?,
-                 whatsapp_link = ?, updated_at = ? WHERE tenant_id = ? AND id = ?`,
-          params: [
-            "Disiapkan Barista",
-            updatedOrder.whatsappLink,
-            Date.now(),
-            tenantId,
-            id,
-          ],
-        });
-        await d1Batch(db, statements);
-        const row = await d1First(
-          db,
-          "SELECT * FROM orders WHERE tenant_id = ? AND id = ?",
-          tenantId,
-          id,
-        );
-        return json({
-          order: toOrder(row, tenantId),
-          message: "Pembayaran dummy berhasil dikonfirmasi.",
-        }, 200, cors);
+        if (wasPaid) {
+          await applyInventoryDeduction(id, items, "Baru saja");
+          const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
+          return json({ order: toOrder(row, tenantId), duplicate: true, message: "Pembayaran sudah dikonfirmasi sebelumnya." }, 200, cors);
+        }
+
+        await d1Run(db, `UPDATE orders SET payment_status='Lunas', order_status=CASE WHEN order_status='Menunggu Pembayaran' THEN 'Disiapkan Barista' ELSE order_status END,
+              paid_at=COALESCE(paid_at,?), updated_at=?, hpp_total=?, revenue_total=?, gross_profit=?, payment_provider=COALESCE(NULLIF(payment_provider,''),'dummy')
+              WHERE tenant_id=? AND id=?`,
+            now, now, hppTotal, revenueTotal, grossProfit, tenantId, id);
+        await d1Try(db, `INSERT INTO payments (tenant_id,id,order_id,method,amount,status,reference,created_at,provider,raw_status,verified_at,idempotency_key)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+            tenantId, `PAY-${id}`, id, existing.payment, Number(existing.total||0), 'Lunas', existing.payment_reference, now, 'dummy', 'PAID', now, `dummy:${tenantId}:${id}`);
+
+        for (const p of perLine) {
+          if (p.hppTotal == null && !p.hasRecipe) continue;
+          await d1Try(db, `UPDATE order_items SET hpp_unit=?, hpp_total=?, recipe_snapshot_json=? WHERE tenant_id=? AND order_id=? AND product_id=?`,
+            p.hppUnit, p.hppTotal, JSON.stringify(p.recipeSnapshot || []), tenantId, id, p.productId);
+        }
+
+        await applyInventoryDeduction(id, items, "Baru saja");
+        await logOrderStatus(id, existing.order_status || 'Menunggu Pembayaran', 'Disiapkan Barista', 'system', 'payment', 'Pembayaran dikonfirmasi (dummy) & stok dipotong otomatis');
+
+        const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
+        const hppNote = (hppTotal == null) ? " HPP belum bisa dihitung penuh karena sebagian resep/biaya bahan belum lengkap (tidak dikarang)." : "";
+        return json({ order: toOrder(row, tenantId), message: `Pembayaran dikonfirmasi. Stok dipotong otomatis sesuai resep.${hppNote}` }, 200, cors);
       }
 
       // 13. Status pesanan untuk customer
@@ -765,43 +1230,28 @@ export default {
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const status = String(body.status ?? "");
-        if (!ORDER_STATUSES.includes(status)) {
-          return json({ error: "Status pesanan tidak valid." }, 400, cors);
-        }
-        const existing = await d1First(
-          db,
-          "SELECT * FROM orders WHERE tenant_id = ? AND id = ?",
-          tenantId,
-          id,
-        );
+        if (!ORDER_STATUSES.includes(status)) return json({ error: "Status pesanan tidak valid." }, 400, cors);
+        const existing = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
         if (!existing) return json({ error: "Pesanan tidak ditemukan." }, 404, cors);
         if (existing.order_status === status) {
-          return json({
-            order: toOrder(existing, tenantId),
-            message: "Status pesanan sudah sama.",
-          }, 200, cors);
+          return json({ order: toOrder(existing, tenantId), message: "Status pesanan sudah sama." }, 200, cors);
         }
+
+        const now = Date.now();
+        const items = parseItems(existing);
+        // If cancelling a paid/deducted order, restock once (idempotent)
+        if (status === "Batal" && existing.inventory_applied_at) {
+          await restockInventoryForCancellation(id, items, "Baru saja");
+          await d1Try(db, "UPDATE orders SET cancelled_at=? WHERE tenant_id=? AND id=? AND cancelled_at IS NULL", now, tenantId, id);
+        }
+
         const ownerUpdate = `Owner mengubah status pesanan menjadi ${status}`;
-        await d1Run(
-          db,
-          `UPDATE orders SET order_status = ?, updated_at = ?, owner_update = ?
-            WHERE tenant_id = ? AND id = ?`,
-          status,
-          Date.now(),
-          ownerUpdate,
-          tenantId,
-          id,
-        );
-        const row = await d1First(
-          db,
-          "SELECT * FROM orders WHERE tenant_id = ? AND id = ?",
-          tenantId,
-          id,
-        );
-        return json({
-          order: toOrder(row, tenantId),
-          message: ownerUpdate,
-        }, 200, cors);
+        await d1Run(db, `UPDATE orders SET order_status = ?, updated_at = ?, owner_update = ? WHERE tenant_id = ? AND id = ?`,
+          status, now, ownerUpdate, tenantId, id);
+        await logOrderStatus(id, existing.order_status, status, 'owner', auth.user.id, ownerUpdate);
+
+        const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id = ? AND id = ?", tenantId, id);
+        return json({ order: toOrder(row, tenantId), message: ownerUpdate }, 200, cors);
       }
 
       // 15. Edit detail transaksi oleh owner
@@ -1103,17 +1553,225 @@ export default {
         return json({ ok: true, sections }, 200, cors);
       }
 
-      // 21. Webhook dummy
+      // --- Manual QRIS / payment proof (tenant-scoped, R2 private for proofs) ---
+      if (path === "/api/owner/payment-settings" && method === "PUT") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const body = await readJson(request);
+        const merchantName = String(body.qrisMerchantName ?? "").trim().slice(0, 120);
+        const instructions = String(body.qrisInstructions ?? "").trim().slice(0, 500);
+        const enabled = body.qrisEnabled ? 1 : 0;
+        let qrisImageKey = undefined;
+        if (body.qrisImageBase64 && body.qrisImageContentType) {
+          const ct = String(body.qrisImageContentType);
+          if (!/^image\/(png|jpeg|jpg|webp)$/i.test(ct)) return json({ error: "Format QRIS harus PNG/JPG/WEBP." }, 400, cors);
+          const key = `tenants/${tenantId}/qris/qris-${Date.now()}`;
+          const stored = await putR2Asset(env, tenantId, key, body.qrisImageBase64, ct);
+          if (!stored) return json({ error: "Gagal menyimpan gambar QRIS. Pastikan ukuran <= 5MB." }, 400, cors);
+          qrisImageKey = stored;
+        }
+        if (body.removeQrisImage) qrisImageKey = "";
+        const existing = await d1First(db, "SELECT * FROM tenant_settings WHERE tenant_id=?", tenantId);
+        if (!existing) return json({ error: "Pengaturan tenant tidak ditemukan." }, 404, cors);
+        await d1Run(db, `UPDATE tenant_settings SET qris_merchant_name=?, qris_instructions=?, qris_enabled=?, qris_image_key=COALESCE(?, qris_image_key), updated_at=? WHERE tenant_id=?`,
+          merchantName, instructions, enabled, qrisImageKey === undefined ? null : qrisImageKey, Date.now(), tenantId);
+        const s = await d1First(db, "SELECT * FROM tenant_settings WHERE tenant_id=?", tenantId);
+        return json({ paymentSettings: {
+          qrisEnabled: Boolean(s.qris_enabled),
+          qrisMerchantName: s.qris_merchant_name || "",
+          qrisInstructions: s.qris_instructions || "",
+          qrisImageUrl: s.qris_image_key ? assetUrl(tenantId, s.qris_image_key) : "",
+        }}, 200, cors);
+      }
+
+      // Customer uploads payment proof (manual QRIS). Allowed for order owner (customer session) or guest who knows order phone.
+      match = path.match(/^\/api\/orders\/([^/]+)\/payment-proof$/);
+      if (match && method === "POST") {
+        const id = rawId(decodeURIComponent(match[1]));
+        const body = await readJson(request);
+        const ct = String(body.contentType || "");
+        const b64 = String(body.dataBase64 || "");
+        if (!/^image\/(png|jpeg|jpg|webp)$/i.test(ct)) return json({ error: "Bukti transfer harus berupa gambar PNG/JPG/WEBP." }, 400, cors);
+        if (!b64) return json({ error: "File bukti transfer wajib diunggah." }, 400, cors);
+        const order = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+        if (!order) return json({ error: "Pesanan tidak ditemukan." }, 404, cors);
+        if (order.payment_status === "Lunas") return json({ error: "Pesanan ini sudah lunas." }, 400, cors);
+
+        // authZ: customer session owns order OR guest provides matching phone
+        const custAuth = await requireCustomer(request);
+        const phone = String(body.phone || "").trim();
+        const owns = custAuth && order.customer_id && custAuth.customer.id === order.customer_id;
+        const phoneMatch = !order.customer_id && phone && normalizePhone(phone) === normalizePhone(order.phone);
+        const guestMatch = order.customer_id ? false : phoneMatch;
+        if (!owns && !guestMatch) return json({ error: "Anda tidak berhak mengunggah bukti untuk pesanan ini. Masuk ke akun yang sama atau gunakan nomor WhatsApp yang sesuai." }, 403, cors);
+
+        const stored = await putPrivateR2Asset(env, tenantId, `payments/${id}/proof-${Date.now()}`, b64, ct);
+        if (!stored) return json({ error: "Gagal menyimpan bukti transfer. Pastikan ukuran <= 5MB." }, 400, cors);
+        const now = Date.now();
+        await d1Run(db, `UPDATE orders SET payment_proof_key=?, payment_proof_uploaded_at=?, payment_proof_status='pending', payment_rejection_reason='', updated_at=?, owner_update=? WHERE tenant_id=? AND id=?`,
+          stored, now, now, "Bukti transfer diunggah customer, menunggu verifikasi owner.", tenantId, id);
+        await logOrderStatus(id, order.order_status, order.order_status, 'customer', custAuth?.customer?.id || 'guest', 'Bukti transfer diunggah (menunggu verifikasi owner)');
+        const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+        return json({ order: toOrder(row, tenantId), message: "Bukti transfer berhasil diunggah. Menunggu verifikasi owner." }, 200, cors);
+      }
+
+      // Owner views payment proof (private)
+      match = path.match(/^\/api\/owner\/orders\/([^/]+)\/payment-proof$/);
+      if (match && method === "GET") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const id = rawId(decodeURIComponent(match[1]));
+        const order = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+        if (!order || !order.payment_proof_key) return json({ error: "Bukti transfer tidak ditemukan." }, 404, cors);
+        const obj = await getPrivateR2Asset(env, tenantId, order.payment_proof_key);
+        if (!obj) return json({ error: "File bukti transfer tidak ditemukan." }, 404, cors);
+        return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "application/octet-stream", "Cache-Control": "no-store", ...cors } });
+      }
+
+      // Owner verifies/rejects manual payment proof
+      match = path.match(/^\/api\/owner\/orders\/([^/]+)\/verify-payment$/);
+      if (match && method === "POST") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const id = rawId(decodeURIComponent(match[1]));
+        const body = await readJson(request);
+        const action = String(body.action || "");
+        const reason = String(body.reason || "").trim().slice(0, 300);
+        const existing = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+        if (!existing) return json({ error: "Pesanan tidak ditemukan." }, 404, cors);
+
+        if (action === "reject") {
+          if (existing.payment_status === "Lunas") return json({ error: "Pesanan sudah lunas." }, 400, cors);
+          const now = Date.now();
+          await d1Run(db, `UPDATE orders SET payment_proof_status='rejected', payment_rejection_reason=?, payment_verified_by=?, payment_verified_at=?, updated_at=?, owner_update=? WHERE tenant_id=? AND id=?`,
+            reason || "Bukti transfer ditolak. Silakan unggah ulang bukti yang jelas.", auth.user.id, now, now, "Bukti transfer ditolak owner. Customer perlu unggah ulang.", tenantId, id);
+          await logOrderStatus(id, existing.order_status, existing.order_status, 'owner', auth.user.id, `Bukti pembayaran ditolak: ${reason || 'tanpa alasan'}`);
+          const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+          return json({ order: toOrder(row, tenantId), message: "Bukti pembayaran ditolak. Customer dapat mengunggah ulang." }, 200, cors);
+        }
+
+        if (action !== "approve") return json({ error: "Aksi verifikasi tidak valid." }, 400, cors);
+
+        // Approve = confirm paid (idempotent, same as pay)
+        const items = parseItems(existing);
+        const wasPaid = existing.payment_status === "Lunas";
+        const now = Date.now();
+        let hppTotal = existing.hpp_total; let grossProfit = existing.gross_profit; let revenueTotal = existing.revenue_total;
+        const needsSnapshot = (hppTotal === null || hppTotal === undefined) && !existing.inventory_applied_at;
+        let perLine = [];
+        if (needsSnapshot) {
+          try {
+            const hpp = await computeHppForItems(items);
+            perLine = hpp.perLine; hppTotal = hpp.hppTotal; revenueTotal = Number(existing.total || 0);
+            grossProfit = (hppTotal == null) ? null : (revenueTotal - hppTotal);
+          } catch { hppTotal = null; grossProfit = null; revenueTotal = Number(existing.total||0); }
+        } else {
+          revenueTotal = existing.revenue_total ?? Number(existing.total || 0);
+          grossProfit = existing.gross_profit ?? ((hppTotal == null) ? null : (revenueTotal - Number(hppTotal)));
+        }
+
+        if (wasPaid) {
+          await applyInventoryDeduction(id, items, "Baru saja");
+          const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+          return json({ order: toOrder(row, tenantId), duplicate: true, message: "Pembayaran sudah dikonfirmasi sebelumnya." }, 200, cors);
+        }
+
+        await d1Run(db, `UPDATE orders SET payment_status='Lunas', order_status=CASE WHEN order_status='Menunggu Pembayaran' THEN 'Disiapkan Barista' ELSE order_status END,
+              paid_at=COALESCE(paid_at,?), updated_at=?, hpp_total=?, revenue_total=?, gross_profit=?, payment_provider=COALESCE(NULLIF(payment_provider,''),'manual_qris'),
+              payment_proof_status='approved', payment_verified_by=?, payment_verified_at=?, payment_rejection_reason=''
+              WHERE tenant_id=? AND id=?`,
+            now, now, hppTotal, revenueTotal, grossProfit, auth.user.id, now, tenantId, id);
+        await d1Try(db, `INSERT INTO payments (tenant_id,id,order_id,method,amount,status,reference,created_at,provider,raw_status,verified_at,idempotency_key)
+              VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+            tenantId, `PAY-${id}`, id, existing.payment, Number(existing.total||0), 'Lunas', existing.payment_reference, now, 'manual_qris', 'APPROVED_BY_OWNER', now, `manual:${tenantId}:${id}`);
+        for (const p of perLine) {
+          if (p.hppTotal == null && !p.hasRecipe) continue;
+          await d1Try(db, `UPDATE order_items SET hpp_unit=?, hpp_total=?, recipe_snapshot_json=? WHERE tenant_id=? AND order_id=? AND product_id=?`,
+            p.hppUnit, p.hppTotal, JSON.stringify(p.recipeSnapshot || []), tenantId, id, p.productId);
+        }
+        await applyInventoryDeduction(id, items, "Baru saja");
+        await logOrderStatus(id, existing.order_status || 'Menunggu Pembayaran', 'Disiapkan Barista', 'owner', auth.user.id, 'Pembayaran manual QRIS diverifikasi owner; stok dipotong otomatis');
+
+        const row = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
+        const hppNote = (hppTotal == null) ? " HPP belum bisa dihitung penuh karena sebagian resep/biaya bahan belum lengkap (tidak dikarang)." : "";
+        return json({ order: toOrder(row, tenantId), message: `Pembayaran diverifikasi. Stok dipotong otomatis sesuai resep.${hppNote}` }, 200, cors);
+      }
+
+      // 21. Webhook dummy (idempotent). Real gateway: verify signature + use provider event id as idempotency key.
       if (path === "/api/payments/webhook" && method === "POST") {
         const token = String(env.WEBHOOK_TOKEN || "");
         if (token && request.headers.get("X-Webhook-Token") !== token) {
           return json({ error: "Webhook token tidak valid." }, 401, cors);
         }
+        const body = await readJson(request);
+        // Dummy mode: accept but do NOT mark paid without a verified provider signature.
+        // Real integration path (Midtrans/Xendit): verify signature -> map order_id -> upsert payment by (provider, external_id) -> mark paid once -> deduct stock once.
         return json({
           received: true,
           mode: context.settings.paymentMode,
-          note: "Webhook dummy diterima. Hubungkan ke Midtrans/Xendit dengan verifikasi signature sebelum produksi.",
+          note: "Webhook diterima. Mode saat ini: dummy (tidak auto-lunas tanpa verifikasi signature gateway). Untuk produksi: set MIDTRANS/XENDIT secret, verifikasi signature, lalu proses idempotent.",
+          echoedKeys: Object.keys(body || {}).slice(0, 10),
         }, 200, cors);
+      }
+
+      // 22. Laporan keuangan (owner) - dihitung dari D1, tanpa angka hardcoded.
+      if (path === "/api/owner/reports" && method === "GET") {
+        const auth = await requireOwner(request, env, tenantId);
+        if (!auth) return unauthorized(cors);
+        const period = String(url.searchParams.get("period") || "today");
+        const now = Date.now();
+        const startOfDay = new Date(); startOfDay.setHours(0,0,0,0);
+        let since = startOfDay.getTime();
+        let until = now;
+        if (period === "7d") since = now - 7*24*3600*1000;
+        else if (period === "30d") since = now - 30*24*3600*1000;
+        else if (period === "month") { const d=new Date(); since = new Date(d.getFullYear(), d.getMonth(), 1).getTime(); }
+        else if (period === "all") since = 0;
+
+        const rows = await d1All(db, `SELECT * FROM orders WHERE tenant_id=? AND created_at >= ? AND created_at <= ? ORDER BY created_at DESC`, tenantId, since, until);
+        const paid = rows.filter(r => r.payment_status === 'Lunas');
+        const revenue = paid.reduce((s,r)=>s + Number(r.revenue_total ?? r.total ?? 0), 0);
+        const knownHpp = paid.filter(r => r.hpp_total !== null && r.hpp_total !== undefined);
+        const hpp = knownHpp.reduce((s,r)=>s + Number(r.hpp_total||0), 0);
+        const grossProfit = (knownHpp.length ? (revenue - hpp) : null);
+        const ordersCount = rows.length;
+        const paidCount = paid.length;
+        const avgOrder = paidCount ? Math.round(revenue/paidCount) : 0;
+        const unknownHppCount = paid.length - knownHpp.length;
+
+        // top products (paid only)
+        const productMap = new Map();
+        for (const r of paid) {
+          for (const it of parseItems(r)) {
+            const k = it.productId || it.name;
+            const cur = productMap.get(k) || { name: it.name, qty: 0, revenue: 0 };
+            cur.qty += Number(it.qty||0); cur.revenue += Number(it.subtotal|| (it.price*it.qty)||0);
+            productMap.set(k, cur);
+          }
+        }
+        const topProducts = Array.from(productMap.values()).sort((a,b)=>b.revenue-a.revenue).slice(0,5);
+
+        // daily series (last 7 days) from D1
+        const series = [];
+        for (let i=6;i>=0;i--) {
+          const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate()-i);
+          const ds = d.getTime(); const de = ds + 24*3600*1000;
+          const dayPaid = paid.filter(r => Number(r.created_at||0) >= ds && Number(r.created_at||0) < de);
+          const rev = dayPaid.reduce((s,r)=>s+Number(r.revenue_total ?? r.total ?? 0),0);
+          series.push({ label: d.toLocaleDateString('id-ID',{weekday:'short'}), revenue: rev, orders: dayPaid.length });
+        }
+
+        return json({ report: {
+          period, since, until,
+          revenue, hpp: knownHpp.length ? hpp : null, grossProfit,
+          netProfit: grossProfit, // no operating-expense table yet; show gross as net with note
+          ordersCount, paidCount, avgOrder,
+          unknownHppCount,
+          note: unknownHppCount > 0
+            ? `${unknownHppCount} transaksi lunas belum memiliki snapshot HPP lengkap (resep/biaya bahan belum diisi). Nilai HPP/profit tidak dikarang.`
+            : "HPP dihitung dari snapshot resep & biaya bahan saat pembayaran dikonfirmasi.",
+          topProducts, series,
+        } }, 200, cors);
       }
 
       return json({ error: "Endpoint tidak ditemukan." }, 404, cors);
