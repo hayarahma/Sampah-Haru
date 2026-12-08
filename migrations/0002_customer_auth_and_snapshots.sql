@@ -101,11 +101,6 @@ CREATE TABLE IF NOT EXISTS payments (
   idempotency_key TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (tenant_id, id)
 );
-ALTER TABLE payments ADD COLUMN provider TEXT NOT NULL DEFAULT 'dummy';
-ALTER TABLE payments ADD COLUMN external_id TEXT NOT NULL DEFAULT '';
-ALTER TABLE payments ADD COLUMN raw_status TEXT NOT NULL DEFAULT '';
-ALTER TABLE payments ADD COLUMN verified_at INTEGER;
-ALTER TABLE payments ADD COLUMN idempotency_key TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS idx_orders_tenant_customer
   ON orders(tenant_id, customer_id, created_at);
@@ -114,4 +109,3 @@ CREATE INDEX IF NOT EXISTS idx_payments_tenant_external
 
 ALTER TABLE ingredients ADD COLUMN cost_per_unit INTEGER;
 ALTER TABLE products ADD COLUMN cost_price INTEGER;
-CREATE INDEX IF NOT EXISTS idx_payments_tenant_external ON payments(tenant_id,provider,external_id);

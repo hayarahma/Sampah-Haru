@@ -1,39 +1,87 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { PageHeader, SampleNote } from "../components/ui";
-import { getOwnerRegistrationStatus, loginOwner, registerFirstOwner } from "../context/AppContext";
+import {
+  getOwnerRegistrationStatus,
+  getOwnerSession,
+  hasOwnerSession,
+  loginOwner,
+  registerOwner,
+} from "../context/AppContext";
+
+type Mode = "login" | "register";
 
 export function OwnerLoginPage() {
   const navigate = useNavigate();
+  const [mode, setMode] = useState<Mode>("login");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [canRegister, setCanRegister] = useState<boolean | null>(null);
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [statusError, setStatusError] = useState(false);
+  const [status, setStatus] = useState<{
+    canRegister: boolean;
+    maxOwners: number;
+    activeCount?: number;
+    slotsLeft?: number;
+    hasOwner?: boolean;
+  } | null>(null);
 
   useEffect(() => {
     let active = true;
+    if (hasOwnerSession()) {
+      void getOwnerSession()
+        .then(() => {
+          if (active) navigate("/owner", { replace: true });
+        })
+        .catch(() => {
+          // Sesi lama sudah tidak valid; lanjutkan tampilan login.
+        });
+    }
     void getOwnerRegistrationStatus()
       .then((data) => {
         if (!active) return;
-        setCanRegister(Boolean(data.canRegister));
-        if (data.canRegister) setMode("register");
+        setStatus(data);
+        setStatusError(false);
+        if (!data.hasOwner) setMode("register");
       })
       .catch(() => {
         if (!active) return;
-        setCanRegister(false);
+        setStatus(null);
+        setStatusError(true);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [navigate]);
+
+  const maxOwners = status?.maxOwners || 5;
+  const activeCount = status?.activeCount ?? 0;
+  const slotsLeft = status?.slotsLeft ?? (status ? Math.max(0, maxOwners - activeCount) : null);
+  const canRegister = status?.canRegister ?? true;
+
+  const switchMode = (next: Mode) => {
+    setMode(next);
+    setError("");
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!email.trim() || !password.trim()) {
+    setError("");
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (mode === "register" && !name.trim()) {
+      setError("Nama lengkap wajib diisi.");
+      return;
+    }
+    if (!cleanEmail || !password) {
       setError("Email dan kata sandi wajib diisi.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError("Format email tidak valid. Contoh: owner@sampaharu.com");
       return;
     }
     if (mode === "register") {
@@ -45,18 +93,22 @@ export function OwnerLoginPage() {
         setError("Konfirmasi kata sandi tidak sama.");
         return;
       }
+      if (!canRegister) {
+        setError("Kuota akun Owner sudah penuh (maksimal 5 akun aktif).");
+        return;
+      }
     }
-    setError("");
+
     setLoading(true);
     try {
       if (mode === "register") {
-        await registerFirstOwner(email.trim(), password);
+        await registerOwner(name.trim(), cleanEmail, password);
       } else {
-        await loginOwner(email.trim(), password);
+        await loginOwner(cleanEmail, password);
       }
       navigate("/owner");
     } catch (caught) {
-      const message = caught instanceof Error ? caught.message : "Gagal masuk. Coba lagi.";
+      const message = caught instanceof Error ? caught.message : "Terjadi kesalahan. Coba lagi.";
       setError(message);
     } finally {
       setLoading(false);
@@ -64,79 +116,141 @@ export function OwnerLoginPage() {
   };
 
   return (
-    <div className="container page">
-      <div className="card login-card">
-        <PageHeader
-          eyebrow="Owner Portal"
-          title={mode === "register" ? "Daftarkan Owner Pertama" : "Masuk ke Owner Portal"}
-          description={
-            mode === "register"
-              ? "Belum ada akun Owner untuk tenant ini. Buat akun Owner pertama agar bisa mengelola toko."
-              : "Gunakan akun pemilik atau staf yang diberi akses."
-          }
-        />
+    <div className="owner-auth-page">
+      <div className="card login-card owner-auth-card">
+        <div className="owner-auth-brand">
+          <div className="owner-auth-logo" aria-hidden="true">☕</div>
+          <div>
+            <span className="eyebrow">Sampaharu Coffee • Owner Portal</span>
+            <h1>{mode === "register" ? "Daftar Akun Owner" : "Masuk Owner"}</h1>
+          </div>
+        </div>
 
-        {canRegister && (
-          <div className="row" style={{ marginBottom: 16, gap: 8 }}>
-            <button
-              type="button"
-              className={`btn btn-small ${mode === "login" ? "btn-primary" : ""}`}
-              onClick={() => setMode("login")}
-            >
-              Masuk
-            </button>
-            <button
-              type="button"
-              className={`btn btn-small ${mode === "register" ? "btn-primary" : ""}`}
-              onClick={() => setMode("register")}
-            >
-              Daftar Owner Pertama
-            </button>
+        <p className="muted owner-auth-desc">
+          {mode === "register"
+            ? "Daftarkan akun Owner untuk mengelola toko. Akun pertama otomatis menjadi Main Owner."
+            : "Masuk menggunakan email dan kata sandi akun Owner yang sudah terdaftar."}
+        </p>
+
+        <div className="owner-auth-tabs" role="tablist" aria-label="Pilih mode autentikasi Owner">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "login"}
+            className={`owner-auth-tab ${mode === "login" ? "active" : ""}`}
+            onClick={() => switchMode("login")}
+          >
+            Login Owner
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "register"}
+            className={`owner-auth-tab ${mode === "register" ? "active" : ""}`}
+            onClick={() => switchMode("register")}
+          >
+            Daftar Owner
+          </button>
+        </div>
+
+        {status && (
+          <div className="owner-auth-quota">
+            <span>Kuota akun Owner aktif</span>
+            <span className={`badge ${canRegister ? "badge-neutral" : "badge-warn"}`}>
+              {activeCount} / {maxOwners} terpakai
+            </span>
           </div>
         )}
 
-        <form onSubmit={submit}>
-          <div className="field">
-            <label htmlFor="email">Email</label>
-            <input
-              id="email"
-              type="email"
-              value={email}
-              onChange={(event) => setEmail(event.target.value)}
-              placeholder="owner@sampaharu.co"
-              autoComplete="email"
-            />
+        {statusError && (
+          <div className="note note-warning" style={{ marginBottom: 14 }}>
+            Status kuota pendaftaran tidak dapat dimuat saat ini. Pastikan koneksi ke server API tersedia.
           </div>
-          <div className="field">
-            <label htmlFor="password">Kata sandi</label>
-            <input
-              id="password"
-              type="password"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              placeholder="••••••••"
-              autoComplete={mode === "register" ? "new-password" : "current-password"}
-            />
+        )}
+
+        {mode === "register" && !canRegister && (
+          <div className="note note-warning" style={{ marginBottom: 14 }}>
+            Kuota akun Owner sudah penuh ({maxOwners}/{maxOwners} akun aktif). Pendaftaran ditutup; silakan login dengan akun yang sudah terdaftar atau hubungi Main Owner.
           </div>
+        )}
+
+        <form onSubmit={submit} noValidate>
           {mode === "register" && (
             <div className="field">
-              <label htmlFor="confirm">Konfirmasi kata sandi</label>
+              <label htmlFor="owner-name">Nama Lengkap</label>
               <input
-                id="confirm"
-                type="password"
-                value={confirm}
-                onChange={(event) => setConfirm(event.target.value)}
-                placeholder="Ulangi kata sandi"
-                autoComplete="new-password"
+                id="owner-name"
+                type="text"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Nama pemilik atau pengelola"
+                autoComplete="name"
+                disabled={loading || !canRegister}
               />
             </div>
           )}
-          {error && <div className="note note-danger">{error}</div>}
+
+          <div className="field">
+            <label htmlFor="owner-email">Email</label>
+            <input
+              id="owner-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="owner@sampaharu.com"
+              autoComplete="email"
+              disabled={loading || (mode === "register" && !canRegister)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="owner-password">Kata Sandi</label>
+            <div className="password-input-row">
+              <input
+                id="owner-password"
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={mode === "register" ? "Minimal 8 karakter" : "Masukkan kata sandi"}
+                autoComplete={mode === "register" ? "new-password" : "current-password"}
+                disabled={loading || (mode === "register" && !canRegister)}
+              />
+              <button
+                type="button"
+                className="btn btn-small password-toggle-btn"
+                onClick={() => setShowPassword((v) => !v)}
+                aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+              >
+                {showPassword ? "Sembunyikan" : "Tampil"}
+              </button>
+            </div>
+          </div>
+
+          {mode === "register" && (
+            <div className="field">
+              <label htmlFor="owner-confirm">Konfirmasi Kata Sandi</label>
+              <input
+                id="owner-confirm"
+                type={showPassword ? "text" : "password"}
+                value={confirm}
+                onChange={(e) => setConfirm(e.target.value)}
+                placeholder="Ulangi kata sandi"
+                autoComplete="new-password"
+                disabled={loading || !canRegister}
+              />
+            </div>
+          )}
+
+          {error && (
+            <div className="note note-danger" role="alert" style={{ marginBottom: 14 }}>
+              {error}
+            </div>
+          )}
+
           <button
             type="submit"
-            className="btn btn-primary"
-            disabled={loading}
-            style={{ width: "100%", marginTop: error ? 10 : 0 }}
+            className="btn btn-primary owner-auth-submit"
+            disabled={loading || (mode === "register" && !canRegister)}
           >
             {loading
               ? "Memproses..."
@@ -145,16 +259,17 @@ export function OwnerLoginPage() {
                 : "Masuk ke Dashboard"}
           </button>
         </form>
-        <div style={{ marginTop: 16 }}>
-          <SampleNote>
+
+        <div className="owner-auth-foot">
+          <p className="small muted">
             {mode === "register"
-              ? "Akun Owner pertama disimpan aman (hash PBKDF2) di D1. Setelah terdaftar, email & kata sandi ini bisa dipakai untuk login kembali."
-              : "Login Owner terhubung ke API. Maksimal 5 akun Owner aktif per tenant."}
-          </SampleNote>
+              ? `Pendaftaran langsung aktif selama kuota tersedia (maksimal ${maxOwners} akun).${slotsLeft !== null ? ` Sisa slot: ${slotsLeft}.` : ""}`
+              : `Maksimal ${maxOwners} akun Owner aktif per tenant. Belum punya akun? Pilih Daftar Owner jika kuota masih tersedia.`}
+          </p>
+          <Link to="/" className="small owner-auth-back">
+            ← Kembali ke Halaman Customer
+          </Link>
         </div>
-        <p className="small muted" style={{ marginTop: 14 }}>
-          <Link to="/">← Kembali ke Customer Version</Link>
-        </p>
       </div>
     </div>
   );

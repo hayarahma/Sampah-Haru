@@ -1,6 +1,6 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { hasOwnerSession, logoutOwner, useApp } from "../context/AppContext";
+import { getOwnerSession, hasOwnerSession, logoutOwner, type OwnerSessionInfo, useApp } from "../context/AppContext";
 import { getDefaultPageContent } from "../data/sampleData";
 import { PageContentNotice } from "./PageContentNotice";
 
@@ -50,12 +50,35 @@ export function OwnerLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { getPageContent, refresh } = useApp();
+  const [sessionInfo, setSessionInfo] = useState<OwnerSessionInfo | null>(null);
+  const [sessionValid, setSessionValid] = useState(() => hasOwnerSession());
 
   useEffect(() => {
-    if (hasOwnerSession()) void refresh();
-  }, [refresh]);
+    if (!hasOwnerSession()) {
+      setSessionValid(false);
+      return;
+    }
+    let active = true;
+    void refresh();
+    void getOwnerSession()
+      .then((info) => {
+        if (!active) return;
+        setSessionInfo(info);
+        setSessionValid(true);
+      })
+      .catch(() => {
+        if (!active) return;
+        if (!hasOwnerSession()) {
+          setSessionValid(false);
+          navigate("/owner/login", { replace: true });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [navigate, refresh]);
 
-  if (!hasOwnerSession()) {
+  if (!sessionValid || !hasOwnerSession()) {
     return <Navigate to="/owner/login" replace />;
   }
 
@@ -97,8 +120,8 @@ export function OwnerLayout() {
           })}
         </nav>
         <div className="sidebar-foot">
-          <div className="strong">Raka Pratama</div>
-          <div>Pemilik Bisnis • Outlet Pusat</div>
+          <div className="strong">{sessionInfo?.name || sessionInfo?.email || "Owner Sampaharu"}</div>
+          <div>{sessionInfo ? (sessionInfo.isMain ? "Main Owner • Sampaharu" : "Owner • Sampaharu") : "Owner Portal"}</div>
           <div style={{ marginTop: 10 }}>
             <Link to="/" className="small">
               ← Buka Customer Version
@@ -109,9 +132,10 @@ export function OwnerLayout() {
               type="button"
               className="small"
               onClick={() => {
-                logoutOwner();
-                void refresh();
-                navigate("/owner/login");
+                void logoutOwner().then(() => {
+                  void refresh();
+                  navigate("/owner/login");
+                });
               }}
             >
               Keluar dari Owner

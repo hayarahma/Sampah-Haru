@@ -55,8 +55,35 @@ export function setOwnerToken(token: string | null) {
   }
 }
 
-export function logoutOwner() {
+export async function logoutOwner() {
+  const token = ownerToken;
   setOwnerToken(null);
+  if (token) {
+    try {
+      await fetch(`${API_URL}/owner/logout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch {
+      // Abaikan error jaringan saat logout; token lokal sudah dihapus.
+    }
+  }
+}
+
+export type OwnerSessionInfo = {
+  ok: boolean;
+  id?: string;
+  email: string;
+  name?: string;
+  role?: "main_owner" | "owner";
+  isMain?: boolean;
+};
+
+export async function getOwnerSession() {
+  return api<OwnerSessionInfo>("/owner/session");
 }
 
 // --- Customer auth (separate token, same storage pattern) ---
@@ -171,6 +198,8 @@ export type OwnerAccount = {
   email: string;
   name: string;
   role: string;
+  status?: string;
+  isMain?: boolean;
   createdAt: number;
   isCurrent: boolean;
 };
@@ -178,12 +207,16 @@ export type OwnerAccount = {
 export type OwnerAccountsState = {
   canRegister: boolean;
   maxOwners: number;
+  activeCount?: number;
+  slotsLeft?: number;
   currentUserId: string | null;
+  currentIsMain?: boolean;
   owners: OwnerAccount[];
+  inactiveOwners?: OwnerAccount[];
 };
 
 export async function loginOwner(email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/login", {
+  const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/login", {
     method: "POST",
     body: JSON.stringify({ email, password }),
   });
@@ -192,26 +225,38 @@ export async function loginOwner(email: string, password: string) {
 }
 
 export async function getOwnerRegistrationStatus() {
-  return api<{ canRegister: boolean; maxOwners: number }>("/owner/registration-status");
+  return api<{ canRegister: boolean; maxOwners: number; activeCount?: number; slotsLeft?: number; hasOwner?: boolean }>("/owner/registration-status");
 }
 
-export async function registerFirstOwner(email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/register-first", {
+export async function registerOwner(name: string, email: string, password: string) {
+  const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/register", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ name, email, password }),
   });
   setOwnerToken(data.token);
   return data;
+}
+
+export async function registerFirstOwner(email: string, password: string) {
+  // backward compat
+  return registerOwner("Owner", email, password);
 }
 
 export async function listOwnerAccounts() {
   return api<OwnerAccountsState>("/owner/accounts");
 }
 
-export async function addOwnerAccount(email: string, password: string) {
+export async function addOwnerAccount(name: string, email: string, password: string) {
   return api<OwnerAccountsState>("/owner/accounts", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ name, email, password }),
+  });
+}
+
+export async function updateOwnerAccount(id: string, payload: { name: string; email: string; status?: "active" | "disabled" }) {
+  return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
 }
 

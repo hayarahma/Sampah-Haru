@@ -1523,25 +1523,27 @@ tbody tr:hover {
 }
 
 .category-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 16px;
-  overflow-x: auto;
-  padding-bottom: 8px;
+  align-items: stretch;
 }
 
 .category-tile {
   position: relative;
-  flex: 1 0 160px;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  padding: 16px;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 16px 14px;
   background: var(--card-bg);
   border: 2px solid transparent;
   border-radius: 18px;
   cursor: pointer;
-  transition: 0.16s ease;
+  transition: transform 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+  min-height: 192px;
 }
 
 .category-tile:hover {
@@ -1554,37 +1556,50 @@ tbody tr:hover {
 }
 
 .category-count {
-  position: absolute;
-  top: 12px;
-  right: 14px;
-  font-size: 13px;
+  align-self: flex-end;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(22, 66, 47, 0.08);
+  color: var(--brand-green);
+  font-size: 11px;
   font-weight: 700;
+  line-height: 1.4;
 }
 
 .category-dish {
-  width: 108px;
-  height: 108px;
+  width: 96px;
+  height: 96px;
   border-radius: 50%;
   object-fit: cover;
+  object-position: center;
+  background: #efe7dc;
+  flex-shrink: 0;
 }
 
 .category-dish-empty {
   display: grid;
   place-items: center;
   background: var(--brand-sage);
-  font-size: 44px;
+  font-size: 40px;
 }
 
 .category-tile strong {
   font-size: 13px;
   font-weight: 700;
   text-align: center;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+  word-break: break-word;
 }
 
 .pen-center-cta {
   display: flex;
   justify-content: center;
   margin-top: 20px;
+}
+
+.menu-head-actions {
+  flex-wrap: wrap;
 }
 
 .price-list-badge {
@@ -1608,73 +1623,128 @@ tbody tr:hover {
 .signature-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 16px;
+  gap: 20px;
+  align-items: stretch;
 }
 
 .signature-card {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 14px;
+  gap: 14px;
+  padding: 16px;
   background: var(--card-bg);
+  border: 1px solid var(--owner-border);
   border-radius: 20px;
+  min-width: 0;
+  height: 100%;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.signature-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow);
 }
 
 .signature-media {
   position: relative;
-  height: 160px;
+  width: 100%;
+  aspect-ratio: 4 / 3;
   border-radius: 14px;
   overflow: hidden;
-  background: var(--brand-sage);
+  background: #efe7dc;
+  flex-shrink: 0;
 }
 
 .signature-media img {
   width: 100%;
   height: 100%;
   object-fit: cover;
+  object-position: center;
+  display: block;
 }
 
 .signature-emoji {
   display: grid;
   place-items: center;
   height: 100%;
-  font-size: 72px;
-}
-
-.signature-price-tag {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 4px 10px;
-  border-radius: 12px;
-  background: var(--brand-green);
-  color: #d5e7dc;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 64px;
 }
 
 .signature-body {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.signature-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
 }
 
 .signature-tag {
-  color: var(--brand-green);
+  display: inline-block;
+  color: var(--brand-green-light);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.signature-unavailable {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--danger-bg);
+  color: var(--danger-text);
   font-size: 10px;
   font-weight: 700;
 }
 
-.signature-body h3 {
-  font-family: var(--font-display);
-  font-size: 11px;
-  font-weight: 800;
+.signature-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
 }
 
-.signature-body p {
+.signature-body h3 {
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.3;
+  color: var(--brand-green);
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.signature-price {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border-radius: 10px;
+  background: var(--brand-green);
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.signature-desc {
   color: var(--text-muted);
-  font-size: 10px;
-  line-height: 1.45;
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-wrap: break-word;
+}
+
+.signature-card-foot {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .signature-options {
@@ -1685,12 +1755,15 @@ tbody tr:hover {
 
 .signature-options select {
   width: 100%;
-  padding: 8px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 8px;
   border: 1px solid #d9cdbb;
   border-radius: 10px;
   background: #f4efe6;
   color: var(--text-main);
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .signature-actions {
@@ -1700,9 +1773,10 @@ tbody tr:hover {
 }
 
 .signature-actions .btn {
-  min-height: 36px;
-  padding: 6px 8px;
-  font-size: 11px;
+  min-height: 38px;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .btn-soft {
@@ -1713,8 +1787,36 @@ tbody tr:hover {
 .signature-detail {
   align-self: flex-end;
   color: var(--brand-green);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
+}
+
+.catalog-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 48px 24px;
+  border: 1px dashed var(--owner-border);
+  border-radius: 20px;
+  background: var(--brand-cream);
+  text-align: center;
+}
+
+.catalog-empty-icon {
+  font-size: 40px;
+}
+
+.catalog-empty strong {
+  font-family: var(--font-display);
+  font-size: 16px;
+  color: var(--brand-green);
+}
+
+.catalog-empty p {
+  max-width: 420px;
+  font-size: 13px;
 }
 
 .price-list-panel {
@@ -1747,12 +1849,14 @@ tbody tr:hover {
 .price-list-row {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 16px;
   padding: 4px 0;
 }
 
 .price-list-info {
-  flex: 1;
+  flex: 1 1 240px;
+  min-width: 0;
 }
 
 .price-list-info strong {
@@ -1763,7 +1867,15 @@ tbody tr:hover {
 
 .price-list-info p {
   color: #4a584e;
-  font-size: 11px;
+  font-size: 12px;
+  margin-top: 2px;
+}
+
+.price-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
 }
 
 .price-list-price {
@@ -3950,5 +4062,176 @@ tbody tr:hover {
 
   .reseller-form-action .btn {
     width: auto;
+  }
+}
+
+/* Owner Authentication UI */
+.owner-auth-page {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+  background:
+    radial-gradient(circle at top right, rgba(217, 230, 222, 0.7), transparent 48%),
+    var(--bg-main);
+}
+
+.owner-auth-card {
+  width: min(480px, 100%);
+  margin: 0;
+  padding: 28px;
+  border-radius: var(--radius-lg);
+}
+
+.owner-auth-brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 10px;
+}
+
+.owner-auth-logo {
+  width: 48px;
+  height: 48px;
+  flex: 0 0 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 14px;
+  background: var(--brand-green);
+  color: #fff;
+  font-size: 22px;
+}
+
+.owner-auth-brand h1 {
+  font-family: var(--font-serif);
+  font-size: 26px;
+  line-height: 1.2;
+  margin-top: 2px;
+}
+
+.owner-auth-desc {
+  font-size: 13px;
+  margin-bottom: 18px;
+}
+
+.owner-auth-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--bg-main);
+  border: 1px solid var(--owner-border);
+  margin-bottom: 16px;
+}
+
+.owner-auth-tab {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.owner-auth-tab.active {
+  background: var(--brand-green);
+  color: #fff;
+}
+
+.owner-auth-quota {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--brand-cream);
+  border: 1px solid var(--owner-border);
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 16px;
+}
+
+.password-input-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.password-input-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.password-toggle-btn {
+  flex-shrink: 0;
+  min-height: 42px;
+  padding: 0 12px;
+}
+
+.owner-auth-submit {
+  width: 100%;
+  margin-top: 4px;
+}
+
+.owner-auth-foot {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid var(--owner-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.owner-auth-back {
+  color: var(--brand-green);
+  font-weight: 700;
+}
+
+@media (max-width: 600px) {
+  .category-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .category-tile {
+    min-height: 168px;
+    padding: 12px 10px;
+  }
+
+  .category-dish {
+    width: 82px;
+    height: 82px;
+  }
+
+  .signature-card {
+    padding: 14px;
+  }
+
+  .signature-title-row {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .owner-auth-card {
+    padding: 20px 16px;
+  }
+
+  .owner-auth-brand h1 {
+    font-size: 22px;
+  }
+}
+
+@media (max-width: 360px) {
+  .category-row,
+  .signature-options,
+  .signature-actions {
+    grid-template-columns: 1fr;
   }
 }

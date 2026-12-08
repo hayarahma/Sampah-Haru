@@ -25,59 +25,66 @@ function ProductCard({ product }: { product: Product }) {
     <article className="signature-card">
       <div className="signature-media">
         {product.image ? (
-          <img className="product-image" src={product.image} alt={product.name} />
+          <img className="product-image" src={product.image} alt={product.name} loading="lazy" />
         ) : (
           <span className="signature-emoji" aria-hidden="true">
             {product.visual}
           </span>
         )}
-        <span className="signature-price-tag">{shortPrice(product.price)}</span>
       </div>
       <div className="signature-body">
-        <span className="signature-tag">({product.tag})</span>
-        <h3>{product.name.toUpperCase()}</h3>
-        <p>{product.description}</p>
-        <div className="signature-options">
-          <select
-            aria-label={`Suhu ${product.name}`}
-            value={temperature}
-            onChange={(event) => setTemperature(event.target.value)}
-          >
-            <option>Iced</option>
-            <option>Hot</option>
-          </select>
-          <select
-            aria-label={`Tingkat manis ${product.name}`}
-            value={sugar}
-            onChange={(event) => setSugar(event.target.value)}
-          >
-            <option>Normal (100%)</option>
-            <option>Less Sugar (50%)</option>
-            <option>No Sugar (0%)</option>
-          </select>
+        <div className="signature-meta-row">
+          <span className="signature-tag">{product.tag || product.category}</span>
+          {!product.available && <span className="signature-unavailable">Habis</span>}
         </div>
-        <div className="signature-actions">
-          <button
-            type="button"
-            className="btn btn-soft"
-            onClick={() => addToCart(product.id, 1, options)}
-          >
-            + Keranjang
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => {
-              startDirectOrder(product.id, 1, options);
-              navigate("/pesanan");
-            }}
-          >
-            Pesan
-          </button>
+        <div className="signature-title-row">
+          <h3>{product.name}</h3>
+          <strong className="signature-price">{formatRupiah(product.price)}</strong>
         </div>
-        <Link to={`/products/${product.id}`} className="signature-detail">
-          Lihat Detail →
-        </Link>
+        <p className="signature-desc">{product.description || "Racikan kopi segar Sampaharu Coffee."}</p>
+        <div className="signature-card-foot">
+          <div className="signature-options">
+            <select
+              aria-label={`Suhu ${product.name}`}
+              value={temperature}
+              onChange={(event) => setTemperature(event.target.value)}
+            >
+              <option>Iced</option>
+              <option>Hot</option>
+            </select>
+            <select
+              aria-label={`Tingkat manis ${product.name}`}
+              value={sugar}
+              onChange={(event) => setSugar(event.target.value)}
+            >
+              <option>Normal (100%)</option>
+              <option>Less Sugar (50%)</option>
+              <option>No Sugar (0%)</option>
+            </select>
+          </div>
+          <div className="signature-actions">
+            <button
+              type="button"
+              className="btn btn-soft"
+              onClick={() => addToCart(product.id, 1, options)}
+            >
+              + Keranjang
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                startDirectOrder(product.id, 1, options);
+                navigate("/pesanan");
+              }}
+            >
+              Pesan
+            </button>
+          </div>
+          <Link to={`/products/${product.id}`} className="signature-detail">
+            Lihat Detail →
+          </Link>
+        </div>
       </div>
     </article>
   );
@@ -244,7 +251,7 @@ export function HomePage() {
                   className={`category-tile ${activeCategory === category ? "active" : ""}`}
                   onClick={() => chooseCategory(category)}
                 >
-                  <span className="category-count">({items.length})</span>
+                  <span className="category-count">{items.length} menu</span>
                   {cover ? (
                     <img className="category-dish" src={cover} alt="" />
                   ) : (
@@ -278,10 +285,14 @@ export function HomePage() {
               </span>
               <div>
                 <h2>SAMPAHARU MENU</h2>
-                <p className="pen-subtitle">Signature Blends & Coffee Price List</p>
+                <p className="pen-subtitle">
+                  {activeCategory === ALL_CATEGORY
+                    ? `Menampilkan ${visibleProducts.length} menu pilihan Sampaharu Coffee`
+                    : `Kategori: ${activeCategory} (${visibleProducts.length} menu)`}
+                </p>
               </div>
             </div>
-            <div className="row">
+            <div className="row menu-head-actions">
               <span className="price-list-badge">PRICE LIST</span>
               <button
                 type="button"
@@ -293,11 +304,36 @@ export function HomePage() {
             </div>
           </div>
           <div className="menu-divider" />
-          <div className="signature-grid">
-            {visibleProducts.map((product) => (
-              <ProductCard key={product.id} product={product} />
-            ))}
-          </div>
+          {visibleProducts.length === 0 ? (
+            <div className="catalog-empty">
+              <span className="catalog-empty-icon" aria-hidden="true">☕</span>
+              <strong>
+                {productList.length === 0
+                  ? "Katalog menu masih kosong"
+                  : `Belum ada menu pada kategori "${activeCategory}"`}
+              </strong>
+              <p className="muted">
+                {productList.length === 0
+                  ? "Menu produk akan tampil di sini setelah ditambahkan oleh Owner."
+                  : "Silakan pilih kategori lain atau tampilkan semua menu yang tersedia."}
+              </p>
+              {activeCategory !== ALL_CATEGORY && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-small"
+                  onClick={() => setActiveCategory(ALL_CATEGORY)}
+                >
+                  Lihat Semua Menu
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="signature-grid">
+              {visibleProducts.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
@@ -312,27 +348,35 @@ export function HomePage() {
               <span className="price-list-badge">PRICE LIST</span>
             </div>
             <div className="menu-divider" />
-            <div className="price-list-items">
-              {signatureItems.map((product, index) => (
-                <div key={product.id}>
-                  <div className="price-list-row">
-                    <div className="price-list-info">
-                      <strong>{product.name}</strong>
-                      <p>{product.description}</p>
+            {signatureItems.length === 0 ? (
+              <p className="muted small" style={{ padding: "12px 0" }}>
+                Belum ada menu Signature Coffee yang ditampilkan.
+              </p>
+            ) : (
+              <div className="price-list-items">
+                {signatureItems.map((product, index) => (
+                  <div key={product.id}>
+                    <div className="price-list-row">
+                      <div className="price-list-info">
+                        <strong>{product.name}</strong>
+                        <p>{product.description}</p>
+                      </div>
+                      <div className="price-list-actions">
+                        <span className="price-list-price">{shortPrice(product.price)}</span>
+                        <button
+                          type="button"
+                          className="btn btn-small btn-primary"
+                          onClick={() => quickOrder(product)}
+                        >
+                          + Pesan
+                        </button>
+                      </div>
                     </div>
-                    <span className="price-list-price">{shortPrice(product.price)}</span>
-                    <button
-                      type="button"
-                      className="btn btn-small btn-primary"
-                      onClick={() => quickOrder(product)}
-                    >
-                      + Pesan
-                    </button>
+                    {index < signatureItems.length - 1 && <div className="price-list-divider" />}
                   </div>
-                  {index < signatureItems.length - 1 && <div className="price-list-divider" />}
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
             <div className="price-list-foot">
               <span>• 100% Arabica & Robusta Blend • Available Iced or Hot • Extra Shot +4k</span>
               <Link to="/pesanan" className="btn btn-small btn-primary">
