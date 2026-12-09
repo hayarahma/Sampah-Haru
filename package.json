@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "worker:test": "node scripts/test-worker.mjs",
+    "test:server": "node scripts/test-sqlite-server.mjs",
     "data:export": "node scripts/export-legacy-data.mjs",
     "worker:dev": "wrangler dev --config wrangler.api.toml --local",
     "worker:deploy": "wrangler deploy --config wrangler.api.toml",

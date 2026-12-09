@@ -1,5 +1,5 @@
 import "dotenv/config";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -123,6 +123,68 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL DEFAULT ''
   );
+
+  -- Tabel tambahan untuk konsistensi dengan backend D1/Worker (additive, aman).
+  CREATE TABLE IF NOT EXISTS customers (
+    id TEXT PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT NOT NULL,
+    name TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+  );
+
+  CREATE TABLE IF NOT EXISTS customer_sessions (
+    id TEXT PRIMARY KEY,
+    customer_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    revoked_at INTEGER
+  );
+
+  CREATE TABLE IF NOT EXISTS order_status_history (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    from_status TEXT NOT NULL DEFAULT '',
+    to_status TEXT NOT NULL,
+    actor_type TEXT NOT NULL DEFAULT 'system',
+    actor_id TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS order_items (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    qty INTEGER NOT NULL,
+    options TEXT NOT NULL DEFAULT '',
+    subtotal INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0,
+    product_name TEXT NOT NULL DEFAULT '',
+    unit_price INTEGER NOT NULL DEFAULT 0,
+    line_total INTEGER NOT NULL DEFAULT 0,
+    hpp_unit INTEGER,
+    hpp_total INTEGER,
+    recipe_snapshot_json TEXT NOT NULL DEFAULT ''
+  );
+
+  CREATE TABLE IF NOT EXISTS payments (
+    id TEXT PRIMARY KEY,
+    order_id TEXT NOT NULL,
+    method TEXT NOT NULL DEFAULT '',
+    amount INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'Menunggu',
+    reference TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL DEFAULT 0,
+    provider TEXT NOT NULL DEFAULT 'dummy',
+    external_id TEXT NOT NULL DEFAULT '',
+    raw_status TEXT NOT NULL DEFAULT '',
+    verified_at INTEGER,
+    idempotency_key TEXT NOT NULL DEFAULT ''
+  );
 `);
 
 // Database lama dibuat sebelum kolom foto ditambahkan.
@@ -149,6 +211,38 @@ if (!orderColumns.some((column) => column.name === "updated_at")) {
 if (!orderColumns.some((column) => column.name === "owner_update")) {
   db.exec("ALTER TABLE orders ADD COLUMN owner_update TEXT NOT NULL DEFAULT ''");
 }
+
+// Migrasi aditif agar struktur lokal lebih konsisten dengan Worker/D1 (aman, tanpa hapus data).
+const ensureColumn = (table, column, ddl) => {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+};
+ensureColumn("orders", "customer_id", "customer_id TEXT NOT NULL DEFAULT ''");
+ensureColumn("orders", "payment_provider", "payment_provider TEXT NOT NULL DEFAULT 'dummy'");
+ensureColumn("orders", "payment_external_id", "payment_external_id TEXT NOT NULL DEFAULT ''");
+ensureColumn("orders", "paid_at", "paid_at INTEGER");
+ensureColumn("orders", "subtotal", "subtotal INTEGER NOT NULL DEFAULT 0");
+ensureColumn("orders", "hpp_total", "hpp_total INTEGER");
+ensureColumn("orders", "revenue_total", "revenue_total INTEGER");
+ensureColumn("orders", "gross_profit", "gross_profit INTEGER");
+ensureColumn("orders", "inventory_applied_at", "inventory_applied_at INTEGER");
+ensureColumn("orders", "cancelled_at", "cancelled_at INTEGER");
+ensureColumn("orders", "payment_proof_key", "payment_proof_key TEXT NOT NULL DEFAULT ''");
+ensureColumn("orders", "payment_proof_uploaded_at", "payment_proof_uploaded_at INTEGER");
+ensureColumn("orders", "payment_proof_status", "payment_proof_status TEXT NOT NULL DEFAULT ''");
+ensureColumn("orders", "payment_verified_by", "payment_verified_by TEXT NOT NULL DEFAULT ''");
+ensureColumn("orders", "payment_verified_at", "payment_verified_at INTEGER");
+ensureColumn("orders", "payment_rejection_reason", "payment_rejection_reason TEXT NOT NULL DEFAULT ''");
+ensureColumn("ingredients", "cost_per_unit", "cost_per_unit INTEGER");
+ensureColumn("products", "cost_price", "cost_price INTEGER");
+
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_orders_customer_id ON orders(customer_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id);
+  CREATE INDEX IF NOT EXISTS idx_payments_order ON payments(order_id, created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(order_id, created_at DESC);
+`);
 
 const countRows = (table) => db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get().total;
 
@@ -304,6 +398,9 @@ const ownerPassword = process.env.OWNER_PASSWORD || "";
 const ownerSessionSecret =
   process.env.OWNER_SESSION_SECRET || ownerPassword || "local-dev-only-change-me";
 const ownerTokenTtlMs = 12 * 60 * 60 * 1000;
+const customerTokenTtlMs = 30 * 24 * 60 * 60 * 1000;
+const ORDER_STATUSES = ["Menunggu Pembayaran", "Disiapkan Barista", "Diproses", "Selesai", "Batal"];
+const PAYMENT_STATUSES = ["Menunggu", "Lunas", "Gagal"];
 
 if (isProduction && !ownerPassword && process.env.ALLOW_DEMO_OWNER !== "true") {
   console.error(
@@ -350,6 +447,91 @@ function requireOwner(req, res, next) {
   next();
 }
 
+function signCustomerToken(payload) {
+  return createHmac("sha256", ownerSessionSecret).update(payload).digest("base64url");
+}
+
+function createCustomerSession(customerId) {
+  const sid = `cs-${randomBytes(16).toString("hex")}`;
+  const exp = Date.now() + customerTokenTtlMs;
+  const now = Date.now();
+  db.prepare(`INSERT INTO customer_sessions (id, customer_id, expires_at, created_at, revoked_at) VALUES (?, ?, ?, ?, NULL)`)
+    .run(sid, String(customerId), exp, now);
+  const payload = Buffer.from(
+    JSON.stringify({ v: 1, kind: "customer", cid: customerId, sid, exp, nonce: randomBytes(8).toString("hex") }),
+  ).toString("base64url");
+  return `${payload}.${signCustomerToken(payload)}`;
+}
+
+function verifyCustomerToken(token) {
+  const [payload, signature, ...rest] = String(token ?? "").split(".");
+  if (!payload || !signature || rest.length > 0) return null;
+  if (!safeTextEqual(signature, signCustomerToken(payload))) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+    if (parsed.v !== 1 || parsed.kind !== "customer" || Number(parsed.exp) <= Date.now()) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function readBearer(req) {
+  const header = req.headers.authorization || "";
+  return header.startsWith("Bearer ") ? header.slice(7) : "";
+}
+
+function getOptionalCustomer(req) {
+  const claims = verifyCustomerToken(readBearer(req));
+  if (!claims) return null;
+  // Backward-compatible: old stateless token may not have sid; prefer session-backed token when present.
+  if (claims.sid) {
+    const session = db.prepare("SELECT * FROM customer_sessions WHERE id = ? AND customer_id = ?").get(String(claims.sid), String(claims.cid));
+    if (!session || session.revoked_at !== null || Number(session.expires_at) <= Date.now()) return null;
+  }
+  return db.prepare("SELECT * FROM customers WHERE id = ? AND status = 'active'").get(String(claims.cid)) ?? null;
+}
+
+function requireCustomer(req, res, next) {
+  const customer = getOptionalCustomer(req);
+  if (!customer) return res.status(401).json({ error: "Sesi customer tidak valid." });
+  req.customer = customer;
+  next();
+}
+
+function normalizeEmail(value) {
+  return String(value ?? "").trim().toLowerCase();
+}
+function validEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+function hashPasswordLocal(password) {
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync(String(password), salt, 64).toString('hex');
+  return `scrypt$${salt}$${hash}`;
+}
+
+function verifyPasswordLocal(password, stored) {
+  const parts = String(stored ?? '').split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const salt = parts[1];
+  const expected = Buffer.from(parts[2], 'hex');
+  const actual = scryptSync(String(password), salt, 64);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
+}
+
+function logOrderStatus(orderId, fromStatus, toStatus, actorType, actorId, note = "") {
+  db.prepare(`INSERT INTO order_status_history (id, order_id, from_status, to_status, actor_type, actor_id, note, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      `osh-${Date.now()}-${randomBytes(4).toString('hex')}`,
+      rawId(orderId), String(fromStatus||''), String(toStatus||''), String(actorType||'system'), String(actorId||''), String(note||''), Date.now()
+  );
+}
+
+function rawId(value) {
+  return String(value ?? "").trim().replace(/^#/, "");
+}
+
 function toProduct(row) {
   return { ...row, available: Boolean(row.available) };
 }
@@ -365,6 +547,15 @@ function toIngredient(row) {
     dailyUse: row.daily_use,
     supplier: row.supplier,
   };
+}
+
+function parseItems(row) {
+  try {
+    const parsed = JSON.parse(row.items_json || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
 }
 
 function toTransaction(row) {
@@ -385,16 +576,16 @@ function toTransaction(row) {
     createdAtMs: row.created_at ?? 0,
     updatedAtMs: row.updated_at ?? 0,
     ownerUpdate: row.owner_update ?? "",
+    customerId: row.customer_id ?? "",
+    paidAt: row.paid_at ?? null,
+    hppTotal: row.hpp_total ?? null,
+    revenueTotal: row.revenue_total ?? null,
+    grossProfit: row.gross_profit ?? null,
+    inventoryAppliedAt: row.inventory_applied_at ?? null,
+    paymentProofKey: row.payment_proof_key ?? "",
+    paymentProofStatus: row.payment_proof_status ?? "",
+    paymentRejectionReason: row.payment_rejection_reason ?? "",
   };
-}
-
-function parseItems(row) {
-  try {
-    const parsed = JSON.parse(row.items_json || "[]");
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
 }
 
 function toOrder(row) {
@@ -415,6 +606,18 @@ function toOrder(row) {
     channel: row.channel,
     updatedAtMs: row.updated_at ?? 0,
     ownerUpdate: row.owner_update ?? "",
+    customerId: row.customer_id ?? "",
+    paidAt: row.paid_at ?? null,
+    hppTotal: row.hpp_total ?? null,
+    revenueTotal: row.revenue_total ?? null,
+    grossProfit: row.gross_profit ?? null,
+    paymentProofKey: row.payment_proof_key ?? "",
+    paymentProofUploadedAt: row.payment_proof_uploaded_at ?? null,
+    paymentProofStatus: row.payment_proof_status ?? "",
+    paymentVerifiedBy: row.payment_verified_by ?? "",
+    paymentVerifiedAt: row.payment_verified_at ?? null,
+    paymentRejectionReason: row.payment_rejection_reason ?? "",
+    paymentProofUrl: "",
   };
 }
 
@@ -586,6 +789,68 @@ app.get("/api/health", (_req, res) => {
     paymentMode,
     demoOwner: !ownerPassword,
   });
+});
+
+
+app.get("/api/payment-settings", (_req, res) => {
+  res.json({
+    paymentSettings: {
+      qrisEnabled: false,
+      qrisMerchantName: "",
+      qrisInstructions: "Scan QRIS, bayar sesuai total, lalu unggah bukti transfer.",
+      qrisImageUrl: "",
+      paymentMode,
+    },
+  });
+});
+
+// --- Customer auth (lokal SQLite) ---
+app.post("/api/customer/register", (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const password = String(req.body?.password ?? "");
+  const name = String(req.body?.name ?? "").trim();
+  const phone = String(req.body?.phone ?? "").trim();
+  if (!name) return res.status(400).json({ error: "Nama wajib diisi." });
+  if (!validEmail(email)) return res.status(400).json({ error: "Email tidak valid." });
+  if (password.length < 8) return res.status(400).json({ error: "Kata sandi minimal 8 karakter." });
+  const exists = db.prepare("SELECT id FROM customers WHERE email = ? COLLATE NOCASE").get(email);
+  if (exists) return res.status(409).json({ error: "Email sudah terdaftar. Silakan masuk." });
+  const id = `cus-${randomBytes(8).toString("hex")}`;
+  const now = Date.now();
+  db.prepare(`INSERT INTO customers (id,email,password_hash,name,phone,status,created_at,updated_at) VALUES (?,?,?,?,?, 'active',?,?)`)
+    .run(id, email, hashPasswordLocal(password), name, phone, now, now);
+  const token = createCustomerSession(id);
+  res.status(201).json({ token, customer: { id, email, name, phone } });
+});
+
+app.post("/api/customer/login", (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const password = String(req.body?.password ?? "");
+  if (!email || !password) return res.status(400).json({ error: "Email dan kata sandi wajib diisi." });
+  const row = db.prepare("SELECT * FROM customers WHERE email = ? COLLATE NOCASE AND status = 'active'").get(email);
+  if (!row || !verifyPasswordLocal(password, row.password_hash)) {
+    return res.status(401).json({ error: "Email atau kata sandi tidak valid." });
+  }
+  const token = createCustomerSession(row.id);
+  res.json({ token, customer: { id: row.id, email: row.email, name: row.name, phone: row.phone } });
+});
+
+app.get("/api/customer/session", requireCustomer, (req, res) => {
+  const c = req.customer;
+  res.json({ customer: { id: c.id, email: c.email, name: c.name, phone: c.phone } });
+});
+
+app.post("/api/customer/logout", (req, res) => {
+  const claims = verifyCustomerToken(readBearer(req));
+  if (claims?.sid) {
+    db.prepare("UPDATE customer_sessions SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL").run(Date.now(), String(claims.sid));
+  }
+  res.json({ ok: true });
+});
+
+app.get("/api/customer/orders", requireCustomer, (req, res) => {
+  const rows = db.prepare("SELECT * FROM orders WHERE customer_id = ? ORDER BY created_at DESC, id DESC").all(req.customer.id);
+  res.json({ orders: rows.map(toOrder) });
 });
 
 app.post("/api/owner/login", (req, res) => {
@@ -830,6 +1095,9 @@ app.post("/api/orders", (req, res) => {
     paymentLabel.toLowerCase().includes("tunai")
       ? `TUNAI-${Date.now()}`
       : `DUMMY-${paymentLabel.replace(/\s+/g, "").toUpperCase()}-${Date.now()}`;
+  const createdAtMs = Date.now();
+  const authCustomer = getOptionalCustomer(req);
+  const customerId = authCustomer?.id || "";
   const order = {
     id: `#${id}`,
     customer: String(customer).trim(),
@@ -841,71 +1109,93 @@ app.post("/api/orders", (req, res) => {
     paymentStatus: "Menunggu",
     note: keterangan,
     channel,
-    createdAtMs: Date.now(),
+    createdAtMs,
   };
   order.whatsappLink = buildWhatsappLink(order);
 
-  db.prepare(
-    `INSERT INTO orders (id, date, customer, phone, channel, items_label, items_json,
-      payment, total, payment_status, order_status, payment_reference, whatsapp_link,
-      note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    id,
-    "Baru saja",
-    order.customer,
-    order.phone,
-    channel,
-    enriched.map((line) => `${line.qty}x ${line.name}`).join(", "),
-    JSON.stringify(enriched),
-    order.payment,
-    order.total,
-    order.paymentStatus,
-    order.status,
-    reference,
-    order.whatsappLink,
-    keterangan,
-    order.createdAtMs,
-  );
+  transaction(() => {
+    db.prepare(
+      `INSERT INTO orders (id, date, customer, phone, channel, items_label, items_json,
+        payment, total, payment_status, order_status, payment_reference, whatsapp_link,
+        note, created_at, updated_at, customer_id, payment_provider, subtotal)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      new Date(createdAtMs).toLocaleString("id-ID", { day:"2-digit", month:"short", year:"numeric", hour:"2-digit", minute:"2-digit" }),
+      order.customer,
+      order.phone,
+      channel,
+      enriched.map((line) => `${line.qty}x ${line.name}`).join(", "),
+      JSON.stringify(enriched),
+      order.payment,
+      order.total,
+      order.paymentStatus,
+      order.status,
+      reference,
+      order.whatsappLink,
+      keterangan,
+      createdAtMs,
+      createdAtMs,
+      customerId,
+      "dummy",
+      total,
+    );
+
+    const insertItem = db.prepare(`INSERT INTO order_items (id,order_id,product_id,qty,options,subtotal,created_at,product_name,unit_price,line_total)
+      VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    for (const line of enriched) {
+      insertItem.run(`oi-${Date.now()}-${randomBytes(4).toString("hex")}`, id, line.productId, line.qty, line.options, line.subtotal, createdAtMs, line.name, line.price, line.subtotal);
+    }
+
+    logOrderStatus(id, "", "Menunggu Pembayaran", "customer", customerId || "guest", "Pesanan dibuat");
+  });
 
   res.status(201).json({ order: toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(id)) });
 });
 
 app.post("/api/orders/:id/pay", (req, res) => {
-  const rawId = String(req.params.id).replace("#", "");
-  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId);
+  const rid = rawId(req.params.id);
+  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
   if (!existing) return res.status(404).json({ error: "Pesanan tidak ditemukan." });
+
+  const items = parseItems(existing);
+  const now = Date.now();
+
   if (existing.payment_status === "Lunas") {
-    return res.json({
-      order: toOrder(existing),
-      movements: [],
-      message: "Pembayaran sudah dikonfirmasi sebelumnya.",
+    // idempotent: ensure stock deduction exists
+    transaction(() => {
+      applyDeductions(`#${rid}`, items, "Baru saja");
+      db.prepare("UPDATE orders SET inventory_applied_at = COALESCE(inventory_applied_at, ?) WHERE id = ?").run(now, rid);
     });
+    const row = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
+    return res.json({ order: toOrder(row), message: "Pembayaran sudah dikonfirmasi sebelumnya." });
   }
 
   const result = transaction(() => {
-    applyDeductions(`#${rawId}`, parseItems(existing), "Baru saja");
     db.prepare(
-      "UPDATE orders SET payment_status = 'Lunas', order_status = 'Disiapkan Barista' WHERE id = ?",
-    ).run(rawId);
-    const updated = db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId);
+      `UPDATE orders SET payment_status='Lunas',
+        order_status=CASE WHEN order_status='Menunggu Pembayaran' THEN 'Disiapkan Barista' ELSE order_status END,
+        paid_at=COALESCE(paid_at, ?), updated_at=?, payment_provider=COALESCE(NULLIF(payment_provider,''),'dummy')
+       WHERE id=?`
+    ).run(now, now, rid);
+    db.prepare(`INSERT OR IGNORE INTO payments (id,order_id,method,amount,status,reference,created_at,provider,raw_status,verified_at,idempotency_key)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+      `PAY-${rid}`, rid, existing.payment, Number(existing.total||0), 'Lunas', existing.payment_reference, now, 'dummy', 'PAID', now, `dummy:${rid}`
+    );
+    applyDeductions(`#${rid}`, items, "Baru saja");
+    db.prepare("UPDATE orders SET inventory_applied_at = COALESCE(inventory_applied_at, ?) WHERE id = ?").run(now, rid);
+    logOrderStatus(rid, existing.order_status || 'Menunggu Pembayaran', 'Disiapkan Barista', 'system', 'payment', 'Pembayaran dikonfirmasi dan stok dipotong otomatis');
+    const updated = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
     const order = toOrder(updated);
-    order.whatsappLink = buildWhatsappLink(order);
-    db.prepare("UPDATE orders SET whatsapp_link = ? WHERE id = ?").run(order.whatsappLink, rawId);
-    return order;
+    const wa = buildWhatsappLink(order);
+    db.prepare("UPDATE orders SET whatsapp_link = ? WHERE id = ?").run(wa, rid);
+    return toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(rid));
   });
 
-  res.json({ order: result, message: "Pembayaran dummy berhasil dikonfirmasi." });
+  res.json({ order: result, message: "Pembayaran berhasil dikonfirmasi. Stok dipotong otomatis sesuai resep." });
 });
 
-const ORDER_STATUSES = [
-  "Menunggu Pembayaran",
-  "Disiapkan Barista",
-  "Diproses",
-  "Selesai",
-  "Batal",
-];
-const PAYMENT_STATUSES = ["Menunggu", "Lunas", "Gagal"];
+
 
 app.get("/api/orders/:id/status", (req, res) => {
   const rawId = String(req.params.id).replace("#", "");
@@ -915,30 +1205,55 @@ app.get("/api/orders/:id/status", (req, res) => {
 });
 
 app.patch("/api/orders/:id/status", requireOwner, (req, res) => {
-  const rawId = String(req.params.id).replace("#", "");
+  const rid = rawId(req.params.id);
   const status = String(req.body?.status ?? "");
   if (!ORDER_STATUSES.includes(status)) {
     return res.status(400).json({ error: "Status pesanan tidak valid." });
   }
-  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId);
+  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
   if (!existing) return res.status(404).json({ error: "Pesanan tidak ditemukan." });
   if (existing.order_status === status) {
     return res.json({ order: toOrder(existing), message: "Status pesanan sudah sama." });
   }
+
+  const now = Date.now();
   const ownerUpdate = `Owner mengubah status pesanan menjadi ${status}`;
-  db.prepare(
-    "UPDATE orders SET order_status = ?, updated_at = ?, owner_update = ? WHERE id = ?",
-  ).run(status, Date.now(), ownerUpdate, rawId);
+  transaction(() => {
+    // cancel after deducted -> restock once (idempotent)
+    if (status === "Batal" && existing.inventory_applied_at) {
+      const items = parseItems(existing);
+      for (const line of items) {
+        const recipeRows = db.prepare("SELECT ingredient_id, amount FROM recipes WHERE product_id = ?").all(line.productId);
+        for (const item of recipeRows) {
+          const amount = Number(item.amount) * Number(line.qty);
+          const deducted = db.prepare("SELECT id FROM stock_movements WHERE id = ?").get(`SM-${rid}-${item.ingredient_id}`);
+          const cancelId = `SM-CANCEL-${rid}-${item.ingredient_id}`;
+          const already = db.prepare("SELECT id FROM stock_movements WHERE id = ?").get(cancelId);
+          if (!deducted || already) continue;
+          db.prepare("UPDATE ingredients SET stock = stock + ? WHERE id = ?").run(amount, item.ingredient_id);
+          db.prepare(`INSERT INTO stock_movements (id,time,ingredient_id,change_amount,source,note) VALUES (?,?,?,?,?,?)`)
+            .run(cancelId, "Baru saja", item.ingredient_id, amount, `#${rid}`, "Pengembalian stok karena pesanan dibatalkan setelah stok dipotong");
+        }
+      }
+      db.prepare("UPDATE orders SET cancelled_at = COALESCE(cancelled_at, ?) WHERE id = ?").run(now, rid);
+    }
+
+    db.prepare(
+      "UPDATE orders SET order_status = ?, updated_at = ?, owner_update = ? WHERE id = ?",
+    ).run(status, now, ownerUpdate, rid);
+    logOrderStatus(rid, existing.order_status, status, 'owner', 'owner', ownerUpdate);
+  });
+
   res.json({
-    order: toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId)),
+    order: toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(rid)),
     message: ownerUpdate,
   });
 });
 
 // Owner dapat mengubah data transaksi. Perubahan dicatat agar customer mendapat notifikasi.
 app.patch("/api/orders/:id", requireOwner, (req, res) => {
-  const rawId = String(req.params.id).replace("#", "");
-  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId);
+  const rid = rawId(req.params.id);
+  const existing = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
   if (!existing) return res.status(404).json({ error: "Pesanan tidak ditemukan." });
 
   const next = {
@@ -986,6 +1301,7 @@ app.patch("/api/orders/:id", requireOwner, (req, res) => {
   };
   order.whatsappLink = buildWhatsappLink(order);
   const ownerUpdate = changes.join(" • ");
+  const now = Date.now();
 
   transaction(() => {
     db.prepare(
@@ -1000,14 +1316,19 @@ app.patch("/api/orders/:id", requireOwner, (req, res) => {
       next.orderStatus,
       next.note,
       order.whatsappLink,
-      Date.now(),
+      now,
       ownerUpdate,
-      rawId,
+      rid,
     );
+
+    // Catat riwayat status bila status berubah. (Perubahan detail lain sudah tercatat di owner_update.)
+    if (next.orderStatus !== existing.order_status) {
+      logOrderStatus(rid, existing.order_status, next.orderStatus, 'owner', 'owner', ownerUpdate);
+    }
   });
 
   res.json({
-    order: toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(rawId)),
+    order: toOrder(db.prepare("SELECT * FROM orders WHERE id = ?").get(rid)),
     changes,
     message: `Perubahan tersimpan dan notifikasi customer aktif: ${ownerUpdate}`,
   });
@@ -1149,6 +1470,28 @@ app.put("/api/flex-settings", requireOwner, (req, res) => {
 
 // Tempat menghubungkan gateway sungguhan: verifikasi signature webhook di sini,
 // lalu panggil logika konfirmasi pembayaran yang sama dengan /api/orders/:id/pay.
+app.post("/api/orders/:id/payment-proof", (req, res) => {
+  // Endpoint disediakan agar UI tidak error; backend lokal belum menyimpan file bukti ke storage persisten.
+  const rid = rawId(req.params.id);
+  const order = db.prepare("SELECT * FROM orders WHERE id = ?").get(rid);
+  if (!order) return res.status(404).json({ error: "Pesanan tidak ditemukan." });
+  return res.status(501).json({
+    error: "Upload bukti pembayaran belum didukung pada backend lokal. Gunakan deployment Worker/D1+R2 untuk menyimpan bukti pembayaran.",
+  });
+});
+
+app.get("/api/owner/orders/:id/payment-proof", requireOwner, (req, res) => {
+  return res.status(501).json({ error: "Bukti pembayaran belum tersedia di backend lokal. Gunakan deployment Worker/D1+R2." });
+});
+
+app.post("/api/owner/orders/:id/verify-payment", requireOwner, (req, res) => {
+  return res.status(501).json({ error: "Verifikasi bukti pembayaran manual belum tersedia di backend lokal. Gunakan deployment Worker/D1+R2." });
+});
+
+app.put("/api/owner/payment-settings", requireOwner, (req, res) => {
+  return res.status(501).json({ error: "Pengaturan QRIS/bukti pembayaran belum tersedia di backend lokal. Gunakan deployment Worker/D1+R2." });
+});
+
 app.post("/api/payments/webhook", (req, res) => {
   const token = process.env.WEBHOOK_TOKEN;
   if (token && req.headers["x-webhook-token"] !== token) {
