@@ -97,6 +97,7 @@ export async function ensureRuntimeSchema(db) {
     "ALTER TABLE orders ADD COLUMN payment_verified_at INTEGER",
     "ALTER TABLE orders ADD COLUMN payment_rejection_reason TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE tenant_members ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE users ADD COLUMN username TEXT",
   ];
   for (const sql of alters) await d1Try(db, sql);
   const postAlterStatements = [
@@ -118,6 +119,7 @@ export async function ensureRuntimeSchema(db) {
          )
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_members_one_main ON tenant_members(tenant_id) WHERE is_main = 1 AND status = 'active'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL AND username != ''`,
   ];
   for (const sql of postAlterStatements) await d1Try(db, sql);
   _readyDbs.add(db);

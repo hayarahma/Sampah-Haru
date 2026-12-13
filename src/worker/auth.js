@@ -105,7 +105,7 @@ export async function createOwnerToken(payload, secret) {
   return `${encodedPayload}.${bytesToBase64Url(signature)}`;
 }
 
-export async function verifyOwnerToken(token, secret) {
+async function verifySignedTokenPayload(token, secret) {
   const [encodedPayload, encodedSignature, ...rest] = String(token ?? "").split(".");
   if (!encodedPayload || !encodedSignature || rest.length > 0) return null;
 
@@ -118,15 +118,30 @@ export async function verifyOwnerToken(token, secret) {
       encoder.encode(encodedPayload),
     );
     if (!valid) return null;
-
-    const payload = JSON.parse(decoder.decode(base64UrlToBytes(encodedPayload)));
-    if (payload.v !== 2) return null;
-    if (!payload.uid || !payload.tid || !payload.jti) return null;
-    if (!Number.isFinite(Number(payload.exp)) || Number(payload.exp) <= Date.now()) {
-      return null;
-    }
-    return payload;
+    return JSON.parse(decoder.decode(base64UrlToBytes(encodedPayload)));
   } catch {
     return null;
   }
+}
+
+function payloadNotExpired(payload) {
+  return Number.isFinite(Number(payload?.exp)) && Number(payload.exp) > Date.now();
+}
+
+export async function verifyOwnerToken(token, secret) {
+  const payload = await verifySignedTokenPayload(token, secret);
+  if (!payload) return null;
+  if (payload.v !== 2) return null;
+  if (!payload.uid || !payload.tid || !payload.jti) return null;
+  if (!payloadNotExpired(payload)) return null;
+  return payload;
+}
+
+export async function verifyCustomerToken(token, secret) {
+  const payload = await verifySignedTokenPayload(token, secret);
+  if (!payload) return null;
+  if (payload.v !== 3 || payload.kind !== "customer") return null;
+  if (!payload.cid || !payload.tid || !payload.jti) return null;
+  if (!payloadNotExpired(payload)) return null;
+  return payload;
 }

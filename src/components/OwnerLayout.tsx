@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { getOwnerSession, hasOwnerSession, logoutOwner, type OwnerSessionInfo, useApp } from "../context/AppContext";
+import { getOwnerSession, hasOwnerSession, isDemoOwnerMode, logoutOwner, type OwnerSessionInfo, useApp } from "../context/AppContext";
 import { getDefaultPageContent } from "../data/sampleData";
 import { PageContentNotice } from "./PageContentNotice";
 
@@ -50,15 +50,27 @@ export function OwnerLayout() {
   const location = useLocation();
   const navigate = useNavigate();
   const { getPageContent, refresh } = useApp();
-  const [sessionInfo, setSessionInfo] = useState<OwnerSessionInfo | null>(null);
-  const [sessionValid, setSessionValid] = useState(() => hasOwnerSession());
+  const demoMode = isDemoOwnerMode();
+  const [sessionInfo, setSessionInfo] = useState<OwnerSessionInfo | null>(demoMode ? { ok: true, id: "demo-owner", email: "owner.demo@sampaharu.local", name: "Owner Demo", role: "main_owner", isMain: true } : null);
+  const [sessionValid, setSessionValid] = useState(demoMode);
+  const [checkingSession, setCheckingSession] = useState(!demoMode);
+  const base = demoMode ? "/owner-demo" : "/owner";
+  const resolveTo = (to: string) => (demoMode ? to.replace(/^\/owner/, "/owner-demo") : to);
 
   useEffect(() => {
+    if (demoMode) {
+      setSessionValid(true);
+      setCheckingSession(false);
+      void refresh();
+      return;
+    }
     if (!hasOwnerSession()) {
       setSessionValid(false);
+      setCheckingSession(false);
       return;
     }
     let active = true;
+    setCheckingSession(true);
     void refresh();
     void getOwnerSession()
       .then((info) => {
@@ -68,17 +80,34 @@ export function OwnerLayout() {
       })
       .catch(() => {
         if (!active) return;
+        setSessionValid(false);
         if (!hasOwnerSession()) {
-          setSessionValid(false);
           navigate("/owner/login", { replace: true });
         }
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
       });
     return () => {
       active = false;
     };
-  }, [navigate, refresh]);
+  }, [demoMode, navigate, refresh]);
 
-  if (!sessionValid || !hasOwnerSession()) {
+  if (!demoMode && checkingSession && hasOwnerSession()) {
+    return (
+      <div className="owner-shell">
+        <div className="owner-main">
+          <main className="owner-content">
+            <div className="card">
+              <p className="muted">Memeriksa sesi Owner...</p>
+            </div>
+          </main>
+        </div>
+      </div>
+    );
+  }
+
+  if (!demoMode && (!sessionValid || !hasOwnerSession())) {
     return <Navigate to="/owner/login" replace />;
   }
 
@@ -89,10 +118,11 @@ export function OwnerLayout() {
       ? content.title
       : undefined;
   const customSubtitle = content?.subtitle;
+  const normalizedPath = location.pathname.startsWith("/owner-demo") ? location.pathname.replace(/^\/owner-demo/, "/owner") : location.pathname;
   const title =
     customTitle ??
-    pageTitles[location.pathname] ??
-    (location.pathname.startsWith("/owner/transaction/")
+    pageTitles[normalizedPath] ??
+    (normalizedPath.startsWith("/owner/transaction/")
       ? "Detail Transaksi"
       : "Owner Portal");
 
@@ -100,7 +130,7 @@ export function OwnerLayout() {
     <div className="owner-shell">
       <aside className="owner-sidebar">
         <div className="sidebar-brand">Sampaharu Coffee</div>
-        <div className="sidebar-tag">OWNER PORTAL • v2.0</div>
+        <div className="sidebar-tag">{demoMode ? "OWNER DEMO • DUMMY DATA" : "OWNER PORTAL • v2.0"}</div>
         <div className="sidebar-label">MENU UTAMA</div>
         <nav className="sidebar-nav">
           {navItems.map((item) => {
@@ -122,24 +152,29 @@ export function OwnerLayout() {
         <div className="sidebar-foot">
           <div className="strong">{sessionInfo?.name || sessionInfo?.email || "Owner Sampaharu"}</div>
           <div>{sessionInfo ? (sessionInfo.isMain ? "Main Owner • Sampaharu" : "Owner • Sampaharu") : "Owner Portal"}</div>
+          {demoMode && <div className="small muted" style={{ marginTop: 8 }}>Mode demo: data dummy lokal, tidak terhubung ke database produksi.</div>}
           <div style={{ marginTop: 10 }}>
             <Link to="/" className="small">
               ← Buka Customer Version
             </Link>
           </div>
           <div style={{ marginTop: 6 }}>
-            <button
-              type="button"
-              className="small"
-              onClick={() => {
-                void logoutOwner().then(() => {
-                  void refresh();
-                  navigate("/owner/login");
-                });
-              }}
-            >
-              Keluar dari Owner
-            </button>
+            {demoMode ? (
+              <Link to="/owner/login" className="small">Keluar dari Demo</Link>
+            ) : (
+              <button
+                type="button"
+                className="small"
+                onClick={() => {
+                  void logoutOwner().then(() => {
+                    void refresh();
+                    navigate("/owner/login");
+                  });
+                }}
+              >
+                Keluar dari Owner
+              </button>
+            )}
           </div>
         </div>
       </aside>
@@ -149,19 +184,18 @@ export function OwnerLayout() {
           <div>
             <h2>{title}</h2>
             <div className="small muted">
-              {customSubtitle ??
-                pageSubtitles[location.pathname] ??
-                "Sinkron Customer Version: Aktif"}
+              {demoMode ? "Mode demo: data dummy lokal (tidak pakai database produksi)." : (customSubtitle ?? pageSubtitles[location.pathname] ?? "Sinkron Customer Version: Aktif")}
             </div>
           </div>
           <div className="row">
-            <Link to="/owner/stock-alert" className="badge badge-warn">
+            {demoMode && <span className="badge badge-info">DUMMY DATA</span>}
+            <Link to={resolveTo("/owner/stock-alert")} className="badge badge-warn">
               2 Peringatan
             </Link>
-            <Link to="/owner/transactions" className="btn btn-primary btn-small">
+            <Link to={resolveTo("/owner/transactions")} className="btn btn-primary btn-small">
               Lihat Transaksi
             </Link>
-            <Link to="/owner/states" className="btn btn-small">
+            <Link to={resolveTo("/owner/states")} className="btn btn-small">
               States
             </Link>
           </div>

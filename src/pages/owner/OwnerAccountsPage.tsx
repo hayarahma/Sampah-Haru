@@ -4,11 +4,26 @@ import {
   addOwnerAccount,
   changeOwnerPassword,
   deleteOwnerAccount,
+  isDemoOwnerMode,
   listOwnerAccounts,
   updateOwnerAccount,
   type OwnerAccount,
   type OwnerAccountsState,
 } from "../../context/AppContext";
+
+const DEMO_OWNER_ACCOUNTS: OwnerAccountsState = {
+  canRegister: true,
+  maxOwners: 5,
+  activeCount: 2,
+  slotsLeft: 3,
+  currentUserId: "demo-owner-1",
+  currentIsMain: true,
+  owners: [
+    { id: "demo-owner-1", email: "owner@sampaharu.local", name: "Main Owner (Demo)", role: "main_owner", isMain: true, status: "active", createdAt: Date.now() - 86400000, isCurrent: true },
+    { id: "demo-owner-2", email: "kasir@sampaharu.local", name: "Kasir Demo", role: "owner", isMain: false, status: "active", createdAt: Date.now() - 3600000, isCurrent: false },
+  ],
+  inactiveOwners: [],
+};
 
 const emptyState: OwnerAccountsState = {
   canRegister: false,
@@ -39,6 +54,7 @@ export function OwnerAccountsPage() {
 
   const [newName, setNewName] = useState("");
   const [newEmail, setNewEmail] = useState("");
+  const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -46,6 +62,7 @@ export function OwnerAccountsPage() {
   const [editing, setEditing] = useState<OwnerAccount | null>(null);
   const [editName, setEditName] = useState("");
   const [editEmail, setEditEmail] = useState("");
+  const [editUsername, setEditUsername] = useState("");
   const [editStatus, setEditStatus] = useState<"active" | "disabled">("active");
   const [savingEdit, setSavingEdit] = useState(false);
 
@@ -58,9 +75,15 @@ export function OwnerAccountsPage() {
   const [showPasswords, setShowPasswords] = useState(false);
   const [changing, setChanging] = useState(false);
 
+  const demoMode = isDemoOwnerMode();
   const load = async () => {
     setLoading(true);
     setError("");
+    if (demoMode) {
+      setState(DEMO_OWNER_ACCOUNTS);
+      setLoading(false);
+      return;
+    }
     try {
       setState(await listOwnerAccounts());
     } catch (caught) {
@@ -83,6 +106,10 @@ export function OwnerAccountsPage() {
     event.preventDefault();
     setMessage("");
     setError("");
+    if (demoMode) {
+      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      return;
+    }
     if (!isMain) {
       setError("Hanya Main Owner yang dapat menambah akun Owner.");
       return;
@@ -91,15 +118,20 @@ export function OwnerAccountsPage() {
       setError("Nama, email, dan kata sandi awal wajib diisi.");
       return;
     }
+    if (newUsername.trim() && !/^[a-z0-9._-]{3,32}$/.test(newUsername.trim().toLowerCase())) {
+      setError("Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.");
+      return;
+    }
     if (newPassword.length < 8) {
       setError("Kata sandi awal minimal 8 karakter.");
       return;
     }
     setAdding(true);
     try {
-      setState(await addOwnerAccount(newName.trim(), newEmail.trim(), newPassword));
+      setState(await addOwnerAccount(newName.trim(), newEmail.trim(), newPassword, newUsername.trim().toLowerCase()));
       setNewName("");
       setNewEmail("");
+      setNewUsername("");
       setNewPassword("");
       setMessage("Akun Owner baru berhasil ditambahkan dan langsung aktif.");
     } catch (caught) {
@@ -113,6 +145,7 @@ export function OwnerAccountsPage() {
     setEditing(owner);
     setEditName(owner.name || "");
     setEditEmail(owner.email || "");
+    setEditUsername(owner.username || "");
     setEditStatus(owner.status === "disabled" ? "disabled" : "active");
     setMessage("");
     setError("");
@@ -121,6 +154,10 @@ export function OwnerAccountsPage() {
   const submitEdit = async (event: FormEvent) => {
     event.preventDefault();
     if (!editing) return;
+    if (demoMode) {
+      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      return;
+    }
     if (!isMain) {
       setError("Hanya Main Owner yang dapat mengedit akun Owner.");
       return;
@@ -129,13 +166,18 @@ export function OwnerAccountsPage() {
       setError("Nama dan email wajib diisi.");
       return;
     }
+    if (editUsername.trim() && !/^[a-z0-9._-]{3,32}$/.test(editUsername.trim().toLowerCase())) {
+      setError("Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.");
+      return;
+    }
     setSavingEdit(true);
     setError("");
     setMessage("");
     try {
-      const payload: { name: string; email: string; status?: "active" | "disabled" } = {
+      const payload: { name: string; email: string; username?: string; status?: "active" | "disabled" } = {
         name: editName.trim(),
         email: editEmail.trim(),
+        username: editUsername.trim().toLowerCase(),
       };
       if (!editing.isMain) {
         payload.status = editStatus;
@@ -154,6 +196,11 @@ export function OwnerAccountsPage() {
     if (!deletingTarget) return;
     setMessage("");
     setError("");
+    if (demoMode) {
+      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      setDeletingTarget(null);
+      return;
+    }
     if (!isMain) {
       setError("Hanya Main Owner yang dapat menghapus akun Owner.");
       setDeletingTarget(null);
@@ -181,6 +228,10 @@ export function OwnerAccountsPage() {
     event.preventDefault();
     setMessage("");
     setError("");
+    if (demoMode) {
+      setError("Mode demo: ubah kata sandi dinonaktifkan.");
+      return;
+    }
     if (!currentPassword || !nextPassword) {
       setError("Password lama dan password baru wajib diisi.");
       return;
@@ -357,6 +408,19 @@ export function OwnerAccountsPage() {
                   />
                 </div>
                 <div className="field">
+                  <label htmlFor="new-owner-username">Username (opsional)</label>
+                  <input
+                    id="new-owner-username"
+                    value={newUsername}
+                    onChange={(e) => setNewUsername(e.target.value)}
+                    placeholder="owner"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    disabled={adding || slotsLeft <= 0}
+                  />
+                  <p className="small muted">Dipakai untuk login sebagai alternatif email.</p>
+                </div>
+                <div className="field">
                   <label htmlFor="new-owner-password">Kata Sandi Awal</label>
                   <div className="password-input-row">
                     <input
@@ -398,6 +462,15 @@ export function OwnerAccountsPage() {
                   <div className="field">
                     <label htmlFor="edit-email">Email</label>
                     <input id="edit-email" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-username">Username (opsional)</label>
+                    <input
+                      id="edit-username"
+                      value={editUsername}
+                      onChange={(e) => setEditUsername(e.target.value)}
+                      autoCapitalize="none"
+                    />
                   </div>
                   {!editing.isMain && (
                     <div className="field">

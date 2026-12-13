@@ -29,6 +29,7 @@ function fileToBase64(file: File): Promise<string> {
 }
 
 export function SettingsPage() {
+  const isDemo = typeof window !== "undefined" && window.location.pathname.startsWith("/owner-demo");
   const [settings, setSettings] = useState<PaymentSettings>({ qrisEnabled: false, qrisMerchantName: "", qrisInstructions: "", qrisImageUrl: "" });
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<string>("");
@@ -37,8 +38,18 @@ export function SettingsPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (isDemo) {
+      setSettings({
+        qrisEnabled: true,
+        qrisMerchantName: "Sampaharu Coffee (Demo)",
+        qrisInstructions: "Scan QRIS, bayar sesuai total, lalu unggah bukti transfer di halaman status pesanan.",
+        qrisImageUrl: "",
+        paymentMode: "manual_qris",
+      });
+      return;
+    }
     ownerFetch("/payment-settings").then(d => setSettings(d.paymentSettings)).catch(()=>{});
-  }, []);
+  }, [isDemo]);
 
   const onFile = (f: File | null) => {
     setFile(f);
@@ -48,6 +59,7 @@ export function SettingsPage() {
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
+    if (isDemo) { setError("Mode demo: pengaturan tidak disimpan ke server."); return; }
     setSaving(true); setError(""); setMessage("");
     try {
       const body: any = {
@@ -71,6 +83,7 @@ export function SettingsPage() {
   };
 
   const removeImage = async () => {
+    if (isDemo) { setError("Mode demo: pengaturan tidak disimpan ke server."); return; }
     if (!window.confirm("Hapus gambar QRIS?")) return;
     setSaving(true); setError(""); setMessage("");
     try {

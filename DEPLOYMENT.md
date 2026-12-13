@@ -17,11 +17,13 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 ## 1. Pemeriksaan lokal yang sudah dilakukan
 
 - `npm run build` — build frontend tanpa mengubah UI/UX.
-- `npm run worker:test` — 56 pemeriksaan terhadap Worker API:
+- `npm run worker:test` — 121 pemeriksaan terhadap Worker API:
   - 21 endpoint lama;
   - checkout, pembayaran dummy, potong stok otomatis, resep;
   - CRUD produk, stok, PO, reseller, halaman, dan pengaturan;
-  - login Owner, sesi, dan pencabutan token;
+  - login Owner via email/username, sesi, dan pencabutan token;
+  - pendaftaran publik Owner nonaktif secara default; akun hanya dibuat Main Owner/admin;
+  - autentikasi customer (register, login, sesi, order, logout);
   - isolasi dua tenant;
   - unggah dan baca aset R2.
 - `node scripts/export-legacy-data.mjs` — export 9 tabel lama ke `import/sampaharu-data.sql` tanpa menimpa database sumber.
@@ -32,6 +34,10 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 | File | Fungsi |
 | --- | --- |
 | `migrations/0001_initial_schema.sql` | Schema D1 multi-tenant: 15 tabel, 11 index. |
+| `migrations/0002_customer_auth_and_snapshots.sql` | Additive: customer auth, riwayat status order, snapshot HPP/pembayaran. |
+| `migrations/0003_qris_manual_payment.sql` | Additive: pengaturan QRIS manual & bukti bayar. |
+| `migrations/0004_owner_main_role.sql` | Additive: penanda Main Owner (`tenant_members.is_main`). |
+| `migrations/0005_owner_username.sql` | Additive: kolom `users.username` untuk login email/username. |
 | `seed/tenant-sampaharu.sql` | Seed tenant pertama dan `tenant_settings`. Terpisah dari migration. |
 | `import/sampaharu-data.sql` | Data lama Sampaharu dengan `tenant_id='sampaharu'` di 9 tabel. |
 | `src/worker/index.js` | Worker API dengan 21 endpoint lama + aset R2 + logout. |

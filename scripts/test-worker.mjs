@@ -89,7 +89,7 @@ db.exec(read("migrations/0001_initial_schema.sql"));
 db.exec(read("seed/tenant-sampaharu.sql"));
 db.exec(read("import/sampaharu-data.sql"));
 // Apply safe additive migrations (same as production would). Ignore duplicate-column errors for idempotency.
-for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql"]) {
+for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql", "migrations/0005_owner_username.sql"]) {
   const sql = read(mig);
   for (const stmt of sql.split(/;\s*\n/).map(x=>x.trim()).filter(Boolean)) {
     try { db.exec(stmt); } catch (e) {
@@ -142,6 +142,8 @@ const env = {
   PAYMENT_MODE: "dummy",
   CORS_ORIGIN: "",
   OWNER_SESSION_SECRET: crypto.randomUUID(),
+  // Uji alur pendaftaran publik (default produksi: nonaktif).
+  OWNER_PUBLIC_REGISTRATION: "true",
   WEBHOOK_TOKEN: crypto.randomUUID(),
   VITE_WHATSAPP_NUMBER: "",
 };
@@ -166,12 +168,11 @@ async function call(path, options = {}) {
       headers,
       body: options.body === undefined ? undefined : JSON.stringify(options.body),
     }),
-    env,
+    options.env || env,
   );
   const data = await response.json().catch(() => ({}));
   return { status: response.status, data, headers: response.headers };
 }
-
 const originA = "https://sampaharu.sampaharu.test";
 const originB = "https://tenantb.sampaharu.test";
 
@@ -201,6 +202,42 @@ result = await call("/api/owner/login", {
   body: { email: "owner-a@example.test", password: "salah" },
 });
 check(result.status === 401, "02a password salah ditolak");
+
+// login dengan username (kolom username ditambahkan oleh runtime schema guard)
+db.prepare("UPDATE users SET username = ? WHERE id = ?").run("owner-a", "user-a");
+result = await call("/api/owner/login", {
+  origin: originA,
+  method: "POST",
+  body: { identifier: "owner-a", password: passwordA },
+});
+check(result.status === 200 && result.data.token, "02b login owner via username");
+result = await call("/api/owner/login", {
+  origin: originA,
+  method: "POST",
+  body: { identifier: "owner-a", password: "salah" },
+});
+check(result.status === 401, "02c login username + password salah ditolak");
+
+// Peran non-owner (staff) tidak boleh masuk portal Owner.
+const staffPassword = crypto.randomUUID();
+db.prepare(
+  `INSERT INTO users (id, email, password_hash, name, status, created_at)
+   VALUES (?, ?, ?, ?, 'active', ?)`,
+).run("user-staff", "staff-a@example.test", await hashPassword(staffPassword), "Staff A", now);
+db.prepare(
+  `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at)
+   VALUES (?, ?, 'staff', 'active', ?)`,
+).run("sampaharu", "user-staff", now);
+result = await call("/api/owner/login", {
+  origin: originA,
+  method: "POST",
+  body: { identifier: "staff-a@example.test", password: staffPassword },
+});
+check(result.status === 401, "02d akun staff tidak bisa login ke portal Owner");
+
+// Token demo lokal tidak pernah valid di server.
+result = await call("/api/owner/session", { origin: originA, token: "demo-owner-token" });
+check(result.status === 401, "02e token demo ditolak server");
 
 // 3. Sesi Owner
 result = await call("/api/owner/session", { origin: originA, token: tokenA });
@@ -509,6 +546,24 @@ db.prepare(
 ).run("tenantc", "Kopi C", "081200000001");
 const originC = "https://tenantc.sampaharu.test";
 
+// Default produksi: pendaftaran publik Owner MATI, akun hanya lewat Main Owner/admin.
+const envNoPublicRegistration = { ...env, OWNER_PUBLIC_REGISTRATION: "" };
+result = await call("/api/owner/registration-status", { origin: originC, env: envNoPublicRegistration });
+check(
+  result.status === 200 && result.data.publicRegistration === false && result.data.canRegister === false,
+  "reg-status: pendaftaran publik default nonaktif",
+);
+result = await call("/api/owner/register", {
+  origin: originC, method: "POST", env: envNoPublicRegistration,
+  body: { name: "Publik", email: "publik@c.test", password: "PasswordPublik1!" },
+});
+check(result.status === 403, "register publik ditolak saat OWNER_PUBLIC_REGISTRATION mati");
+result = await call("/api/owner/register-first", {
+  origin: originC, method: "POST", env: envNoPublicRegistration,
+  body: { name: "Publik", email: "publik2@c.test", password: "PasswordPublik2!" },
+});
+check(result.status === 403, "register-first ditolak saat OWNER_PUBLIC_REGISTRATION mati");
+
 result = await call("/api/owner/registration-status", { origin: originC });
 check(result.status === 200 && result.data.canRegister === true && result.data.activeCount === 0, "reg-status: tenant kosong bisa daftar");
 
@@ -675,10 +730,58 @@ check(result.status === 200, "hapus akun temp sukses");
 result = await call("/api/owner/session", { origin: originC, token: tokenTemp });
 check(result.status === 401, "sesi akun yang dihapus dicabut");
 
+// Main Owner membuat akun dengan username; akun bisa login via username
+result = await call("/api/owner/accounts", {
+  origin: originC, token: tokenC1, method: "POST",
+  body: { name: "User Name", email: "uname@c.test", password: "PasswordU1!", username: "uname1" },
+});
+check(result.status === 201, "Main Owner tambah akun dengan username");
+check(result.data.owners.some((o) => o.username === "uname1"), "username tersimpan & tampil di daftar akun");
+result = await call("/api/owner/login", {
+  origin: originC, method: "POST",
+  body: { identifier: "uname1", password: "PasswordU1!" },
+});
+check(result.status === 200 && result.data.token, "akun baru bisa login via username");
+const unameId = (await call("/api/owner/accounts", { origin: originC, token: tokenC1 })).data.owners.find((o) => o.username === "uname1").id;
+result = await call(`/api/owner/accounts/${encodeURIComponent(unameId)}`, { origin: originC, token: tokenC1, method: "DELETE" });
+check(result.status === 200, "hapus akun username (cleanup) sukses");
+
 // tidak bisa hapus Main Owner
 result = await call(`/api/owner/accounts/${encodeURIComponent(ownerC1Id)}`, { origin: originC, token: tokenC1, method: "DELETE" });
 check(result.status === 400, "Main Owner tidak bisa dihapus");
 
+
+// --- Autentikasi customer nyata (registrasi, sesi, order, logout) ---
+const customerPassword = "PasswordCust1!";
+result = await call("/api/customer/register", {
+  origin: originA, method: "POST",
+  body: { name: "Customer A", email: "customer-a@example.test", password: customerPassword, phone: "081200000099" },
+});
+check(result.status === 201 && result.data.token && result.data.customer?.email === "customer-a@example.test", "customer register berhasil");
+let customerToken = result.data.token;
+
+result = await call("/api/customer/session", { origin: originA, token: customerToken });
+check(result.status === 200 && result.data.customer?.email === "customer-a@example.test", "sesi customer valid");
+
+result = await call("/api/customer/orders", { origin: originA, token: customerToken });
+check(result.status === 200 && Array.isArray(result.data.orders), "customer bisa membaca order miliknya");
+
+result = await call("/api/customer/logout", { origin: originA, token: customerToken, method: "POST" });
+check(result.status === 200 && result.data.ok === true, "customer logout sukses");
+result = await call("/api/customer/session", { origin: originA, token: customerToken });
+check(result.status === 401, "sesi customer dicabut setelah logout");
+
+result = await call("/api/customer/login", {
+  origin: originA, method: "POST",
+  body: { email: "customer-a@example.test", password: "salah" },
+});
+check(result.status === 401, "customer login password salah ditolak");
+result = await call("/api/customer/login", {
+  origin: originA, method: "POST",
+  body: { email: "customer-a@example.test", password: customerPassword },
+});
+check(result.status === 200 && result.data.token, "customer login berhasil");
+customerToken = result.data.token;
 
 // --- QRIS manual + bukti transfer + verifikasi owner (tenant-scoped) ---
 result = await call("/api/owner/payment-settings", {

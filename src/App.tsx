@@ -29,12 +29,42 @@ import { MenuCustomizationPage } from "./pages/owner/MenuCustomizationPage";
 import { FlexibleSettingsPage } from "./pages/owner/FlexibleSettingsPage";
 import { OwnerAccountsPage } from "./pages/owner/OwnerAccountsPage";
 
+
+
+function OwnerDemoWrapper() {
+  return (
+    <Routes>
+      <Route element={<OwnerLayout />}>
+        <Route index element={<DashboardPage />} />
+        <Route path="transactions" element={<TransactionsPage />} />
+        <Route path="transaction/:id" element={<TransactionDetailPage />} />
+        <Route path="products" element={<ProductsPage />} />
+        <Route path="recipes" element={<RecipesPage />} />
+        <Route path="stock" element={<StockPage />} />
+        <Route path="stock-alert" element={<StockAlertPage />} />
+        <Route path="stock-history" element={<StockHistoryPage />} />
+        <Route path="analysis" element={<AnalysisPage />} />
+        <Route path="analysis-detail" element={<AnalysisDetailPage />} />
+        <Route path="purchase-orders" element={<PurchaseOrdersPage />} />
+        <Route path="restock-reseller" element={<PurchaseOrdersPage />} />
+        <Route path="reports" element={<ReportsPage />} />
+        <Route path="settings" element={<SettingsPage />} />
+        <Route path="states" element={<InteractiveStatesPage />} />
+        <Route path="menu-customization" element={<MenuCustomizationPage />} />
+        <Route path="flexible-settings" element={<FlexibleSettingsPage />} />
+        <Route path="accounts" element={<OwnerAccountsPage />} />
+      </Route>
+    </Routes>
+  );
+}
+
 export default function App() {
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/welcome" element={<WelcomePage />} />
         <Route path="/owner/login" element={<OwnerLoginPage />} />
+        <Route path="/owner-demo/*" element={<OwnerDemoWrapper />} />
 
         <Route path="/" element={<CustomerLayout />}>
           <Route index element={<HomePage />} />

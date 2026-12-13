@@ -10,11 +10,13 @@ import {
 
 type Mode = "login" | "register";
 
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 export function OwnerLoginPage() {
   const navigate = useNavigate();
   const [mode, setMode] = useState<Mode>("login");
   const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
+  const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -23,6 +25,8 @@ export function OwnerLoginPage() {
   const [statusError, setStatusError] = useState(false);
   const [status, setStatus] = useState<{
     canRegister: boolean;
+    publicRegistration?: boolean;
+    adminManaged?: boolean;
     maxOwners: number;
     activeCount?: number;
     slotsLeft?: number;
@@ -45,7 +49,7 @@ export function OwnerLoginPage() {
         if (!active) return;
         setStatus(data);
         setStatusError(false);
-        if (!data.hasOwner) setMode("register");
+        if (data.publicRegistration && !data.hasOwner) setMode("register");
       })
       .catch(() => {
         if (!active) return;
@@ -60,9 +64,12 @@ export function OwnerLoginPage() {
   const maxOwners = status?.maxOwners || 5;
   const activeCount = status?.activeCount ?? 0;
   const slotsLeft = status?.slotsLeft ?? (status ? Math.max(0, maxOwners - activeCount) : null);
-  const canRegister = status?.canRegister ?? true;
+  const publicRegistration = status?.publicRegistration === true;
+  const canRegister = publicRegistration && (status?.canRegister ?? false);
+  const showRegister = publicRegistration;
 
   const switchMode = (next: Mode) => {
+    if (next === "register" && !publicRegistration) return;
     setMode(next);
     setError("");
   };
@@ -71,20 +78,29 @@ export function OwnerLoginPage() {
     event.preventDefault();
     setError("");
 
-    const cleanEmail = email.trim().toLowerCase();
-    if (mode === "register" && !name.trim()) {
-      setError("Nama lengkap wajib diisi.");
+    const cleanIdentifier = identifier.trim();
+    if (!cleanIdentifier || !password) {
+      setError("Email/username dan kata sandi wajib diisi.");
       return;
     }
-    if (!cleanEmail || !password) {
-      setError("Email dan kata sandi wajib diisi.");
-      return;
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    if (cleanIdentifier.includes("@") && !EMAIL_PATTERN.test(cleanIdentifier)) {
       setError("Format email tidak valid. Contoh: owner@sampaharu.com");
       return;
     }
+    if (!cleanIdentifier.includes("@") && cleanIdentifier.length < 3) {
+      setError("Email atau username minimal 3 karakter.");
+      return;
+    }
+
     if (mode === "register") {
+      if (!EMAIL_PATTERN.test(cleanIdentifier)) {
+        setError("Pendaftaran memerlukan alamat email yang valid.");
+        return;
+      }
+      if (!name.trim()) {
+        setError("Nama lengkap wajib diisi.");
+        return;
+      }
       if (password.length < 8) {
         setError("Kata sandi minimal 8 karakter.");
         return;
@@ -94,7 +110,7 @@ export function OwnerLoginPage() {
         return;
       }
       if (!canRegister) {
-        setError("Kuota akun Owner sudah penuh (maksimal 5 akun aktif).");
+        setError("Pendaftaran publik Owner dinonaktifkan. Akun Owner dibuat oleh Main Owner.");
         return;
       }
     }
@@ -102,11 +118,11 @@ export function OwnerLoginPage() {
     setLoading(true);
     try {
       if (mode === "register") {
-        await registerOwner(name.trim(), cleanEmail, password);
+        await registerOwner(name.trim(), cleanIdentifier.toLowerCase(), password);
       } else {
-        await loginOwner(cleanEmail, password);
+        await loginOwner(cleanIdentifier, password);
       }
-      navigate("/owner");
+      navigate("/owner", { replace: true });
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "Terjadi kesalahan. Coba lagi.";
       setError(message);
@@ -129,31 +145,33 @@ export function OwnerLoginPage() {
         <p className="muted owner-auth-desc">
           {mode === "register"
             ? "Daftarkan akun Owner untuk mengelola toko. Akun pertama otomatis menjadi Main Owner."
-            : "Masuk menggunakan email dan kata sandi akun Owner yang sudah terdaftar."}
+            : "Masuk menggunakan email atau username dan kata sandi akun Owner yang terdaftar."}
         </p>
 
-        <div className="owner-auth-tabs" role="tablist" aria-label="Pilih mode autentikasi Owner">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "login"}
-            className={`owner-auth-tab ${mode === "login" ? "active" : ""}`}
-            onClick={() => switchMode("login")}
-          >
-            Login Owner
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={mode === "register"}
-            className={`owner-auth-tab ${mode === "register" ? "active" : ""}`}
-            onClick={() => switchMode("register")}
-          >
-            Daftar Owner
-          </button>
-        </div>
+        {showRegister && (
+          <div className="owner-auth-tabs" role="tablist" aria-label="Pilih mode autentikasi Owner">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "login"}
+              className={`owner-auth-tab ${mode === "login" ? "active" : ""}`}
+              onClick={() => switchMode("login")}
+            >
+              Login Owner
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === "register"}
+              className={`owner-auth-tab ${mode === "register" ? "active" : ""}`}
+              onClick={() => switchMode("register")}
+            >
+              Daftar Owner
+            </button>
+          </div>
+        )}
 
-        {status && (
+        {status && showRegister && (
           <div className="owner-auth-quota">
             <span>Kuota akun Owner aktif</span>
             <span className={`badge ${canRegister ? "badge-neutral" : "badge-warn"}`}>
@@ -164,13 +182,21 @@ export function OwnerLoginPage() {
 
         {statusError && (
           <div className="note note-warning" style={{ marginBottom: 14 }}>
-            Status kuota pendaftaran tidak dapat dimuat saat ini. Pastikan koneksi ke server API tersedia.
+            Status server tidak dapat dimuat saat ini. Pastikan koneksi ke API tersedia sebelum login.
+          </div>
+        )}
+
+        {status && !showRegister && (
+          <div className="note" style={{ marginBottom: 14 }}>
+            Pendaftaran publik dinonaktifkan. Akun Owner hanya dapat dibuat oleh Main Owner melalui menu
+            <strong> Akun Owner</strong>.
           </div>
         )}
 
         {mode === "register" && !canRegister && (
           <div className="note note-warning" style={{ marginBottom: 14 }}>
-            Kuota akun Owner sudah penuh ({maxOwners}/{maxOwners} akun aktif). Pendaftaran ditutup; silakan login dengan akun yang sudah terdaftar atau hubungi Main Owner.
+            Kuota akun Owner sudah penuh ({maxOwners}/{maxOwners} akun aktif). Pendaftaran ditutup; silakan login
+            dengan akun yang sudah terdaftar atau hubungi Main Owner.
           </div>
         )}
 
@@ -191,14 +217,18 @@ export function OwnerLoginPage() {
           )}
 
           <div className="field">
-            <label htmlFor="owner-email">Email</label>
+            <label htmlFor="owner-identifier">Email atau Username</label>
             <input
-              id="owner-email"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="owner@sampaharu.com"
-              autoComplete="email"
+              id="owner-identifier"
+              type="text"
+              inputMode="email"
+              value={identifier}
+              onChange={(e) => setIdentifier(e.target.value)}
+              placeholder="owner@sampaharu.com atau owner"
+              autoComplete="username"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               disabled={loading || (mode === "register" && !canRegister)}
             />
           </div>
@@ -220,8 +250,9 @@ export function OwnerLoginPage() {
                 className="btn btn-small password-toggle-btn"
                 onClick={() => setShowPassword((v) => !v)}
                 aria-label={showPassword ? "Sembunyikan kata sandi" : "Tampilkan kata sandi"}
+                aria-pressed={showPassword}
               >
-                {showPassword ? "Sembunyikan" : "Tampil"}
+                {showPassword ? "Sembunyikan" : "Tampilkan"}
               </button>
             </div>
           </div>
@@ -263,12 +294,17 @@ export function OwnerLoginPage() {
         <div className="owner-auth-foot">
           <p className="small muted">
             {mode === "register"
-              ? `Pendaftaran langsung aktif selama kuota tersedia (maksimal ${maxOwners} akun).${slotsLeft !== null ? ` Sisa slot: ${slotsLeft}.` : ""}`
-              : `Maksimal ${maxOwners} akun Owner aktif per tenant. Belum punya akun? Pilih Daftar Owner jika kuota masih tersedia.`}
+              ? `Pendaftaran aktif selama kuota tersedia (maksimal ${maxOwners} akun).${slotsLeft !== null ? ` Sisa slot: ${slotsLeft}.` : ""}`
+              : "Lupa kata sandi atau butuh akun baru? Hubungi Main Owner untuk pengaturan akun."}
           </p>
-          <Link to="/" className="small owner-auth-back">
-            ← Kembali ke Halaman Customer
+          <Link to="/owner-demo" className="btn btn-small" style={{ marginBottom: 10, display: "inline-flex" }}>
+            Lihat Demo Owner (Data Dummy)
           </Link>
+          <div>
+            <Link to="/" className="small owner-auth-back">
+              ← Kembali ke Halaman Customer
+            </Link>
+          </div>
         </div>
       </div>
     </div>

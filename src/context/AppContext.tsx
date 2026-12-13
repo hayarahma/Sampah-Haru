@@ -27,6 +27,7 @@ import {
   type Transaction,
 } from "../data/sampleData";
 import { DEFAULT_WHATSAPP_NUMBER } from "../lib/whatsapp";
+import { demoBootstrap } from "../data/demoOwnerData";
 
 const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/$/, "");
 export const apiBase = API_URL;
@@ -48,8 +49,11 @@ export function hasOwnerSession(): boolean {
 export function setOwnerToken(token: string | null) {
   ownerToken = token ?? "";
   try {
-    if (ownerToken) window.localStorage.setItem(OWNER_TOKEN_KEY, ownerToken);
-    else window.localStorage.removeItem(OWNER_TOKEN_KEY);
+    if (ownerToken) {
+      window.localStorage.setItem(OWNER_TOKEN_KEY, ownerToken);
+    } else {
+      window.localStorage.removeItem(OWNER_TOKEN_KEY);
+    }
   } catch {
     // Browser tidak mengizinkan localStorage; token tetap tersimpan di memori.
   }
@@ -57,7 +61,6 @@ export function setOwnerToken(token: string | null) {
 
 export async function logoutOwner() {
   const token = ownerToken;
-  setOwnerToken(null);
   if (token) {
     try {
       await fetch(`${API_URL}/owner/logout`, {
@@ -68,9 +71,10 @@ export async function logoutOwner() {
         },
       });
     } catch {
-      // Abaikan error jaringan saat logout; token lokal sudah dihapus.
+      // Abaikan error jaringan; sesi server akan kedaluwarsa sendiri.
     }
   }
+  setOwnerToken(null);
 }
 
 export type OwnerSessionInfo = {
@@ -82,7 +86,14 @@ export type OwnerSessionInfo = {
   isMain?: boolean;
 };
 
+export function isDemoOwnerMode() {
+  return typeof window !== "undefined" && window.location.pathname.startsWith("/owner-demo");
+}
+
 export async function getOwnerSession() {
+  if (isDemoOwnerMode()) {
+    return { ok: true, id: "demo-owner", email: "owner.demo@sampaharu.local", name: "Owner Demo", role: "main_owner", isMain: true } as OwnerSessionInfo;
+  }
   return api<OwnerSessionInfo>("/owner/session");
 }
 
@@ -196,6 +207,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export type OwnerAccount = {
   id: string;
   email: string;
+  username?: string;
   name: string;
   role: string;
   status?: string;
@@ -215,17 +227,25 @@ export type OwnerAccountsState = {
   inactiveOwners?: OwnerAccount[];
 };
 
-export async function loginOwner(email: string, password: string) {
+export async function loginOwner(identifier: string, password: string) {
   const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/login", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ identifier, password }),
   });
   setOwnerToken(data.token);
   return data;
 }
 
 export async function getOwnerRegistrationStatus() {
-  return api<{ canRegister: boolean; maxOwners: number; activeCount?: number; slotsLeft?: number; hasOwner?: boolean }>("/owner/registration-status");
+  return api<{
+    canRegister: boolean;
+    publicRegistration?: boolean;
+    adminManaged?: boolean;
+    maxOwners: number;
+    activeCount?: number;
+    slotsLeft?: number;
+    hasOwner?: boolean;
+  }>("/owner/registration-status");
 }
 
 export async function registerOwner(name: string, email: string, password: string) {
@@ -246,14 +266,14 @@ export async function listOwnerAccounts() {
   return api<OwnerAccountsState>("/owner/accounts");
 }
 
-export async function addOwnerAccount(name: string, email: string, password: string) {
+export async function addOwnerAccount(name: string, email: string, password: string, username?: string) {
   return api<OwnerAccountsState>("/owner/accounts", {
     method: "POST",
-    body: JSON.stringify({ name, email, password }),
+    body: JSON.stringify({ name, email, password, username: username || "" }),
   });
 }
 
-export async function updateOwnerAccount(id: string, payload: { name: string; email: string; status?: "active" | "disabled" }) {
+export async function updateOwnerAccount(id: string, payload: { name: string; email: string; username?: string; status?: "active" | "disabled" }) {
   return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -475,6 +495,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (isDemoOwnerMode()) {
+      applyBootstrap(demoBootstrap as unknown as Bootstrap);
+      setApiOnline(false);
+      return;
+    }
     try {
       const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
       const data = await api<Bootstrap>(path);
@@ -488,6 +513,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     let active = true;
+    if (isDemoOwnerMode()) {
+      applyBootstrap(demoBootstrap as unknown as Bootstrap);
+      setApiOnline(false);
+      return () => { active = false; };
+    }
     const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
     api<Bootstrap>(path)
       .then((data) => {
@@ -509,6 +539,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [orders],
   );
   useEffect(() => {
+    if (isDemoOwnerMode()) return;
     if (!apiOnline || !orderIdsKey) return;
     const ids = orderIdsKey.split("|").filter(Boolean);
     let active = true;
@@ -571,12 +602,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const getPageContent = useCallback(
     (pathname: string) => {
-      const exact = pageContents.find((item) => item.pageKey === pathname);
+      const normalized = pathname.startsWith("/owner-demo") ? pathname.replace(/^\/owner-demo/, "/owner") : pathname;
+      const exact = pageContents.find((item) => item.pageKey === normalized);
       if (exact) return exact;
       return pageContents.find((item) => {
         if (item.pageKey === "/") return false;
         const prefix = item.pageKey.replace(/:[^/]+$/, "");
-        return prefix.length > 1 && pathname.startsWith(prefix);
+        return prefix.length > 1 && normalized.startsWith(prefix);
       });
     },
     [pageContents],
@@ -584,6 +616,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const runMutation = useCallback(
     async (path: string, init: RequestInit, fallback: () => void) => {
+      if (isDemoOwnerMode()) {
+        fallback();
+        return;
+      }
       if (apiOnline) {
         try {
           await api(path, init);
