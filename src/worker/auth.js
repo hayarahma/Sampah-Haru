@@ -53,6 +53,17 @@ export function newId(prefix = "") {
   return prefix ? `${prefix}${id}` : id;
 }
 
+export function randomCode(bytes = 24) {
+  return bytesToBase64Url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+export async function sha256Hex(value) {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", encoder.encode(String(value))),
+  );
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function derivePasswordKey(password, salt, iterations) {
   const material = await crypto.subtle.importKey(
     "raw",

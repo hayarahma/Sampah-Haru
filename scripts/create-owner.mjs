@@ -57,9 +57,20 @@ const sql = [
   "-- Akun Owner dibuat oleh scripts/create-owner.mjs.",
   "-- File sementara ini dihapus setelah Wrangler selesai.",
   `${insertUser};`,
-  `INSERT OR IGNORE INTO tenant_members (tenant_id, user_id, role, status, created_at)
-   SELECT ${sqlLiteral(tenantId)}, id, 'owner', 'active', ${now}
-   FROM users WHERE email = ${sqlLiteral(email.toLowerCase())} COLLATE NOCASE;`,
+  `INSERT OR IGNORE INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main)
+   SELECT ${sqlLiteral(tenantId)}, id,
+          CASE WHEN EXISTS (
+            SELECT 1 FROM tenant_members WHERE tenant_id = ${sqlLiteral(tenantId)} AND status = 'active'
+          ) THEN 'staff' ELSE 'owner' END,
+          'active', ${now},
+          CASE WHEN EXISTS (
+            SELECT 1 FROM tenant_members WHERE tenant_id = ${sqlLiteral(tenantId)} AND status = 'active'
+          ) THEN 0 ELSE 1 END
+   FROM users WHERE email = ${sqlLiteral(email.toLowerCase())} COLLATE NOCASE
+     AND (
+       SELECT COUNT(*) FROM tenant_members
+       WHERE tenant_id = ${sqlLiteral(tenantId)} AND status = 'active'
+     ) < 5;`,
   `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
    SELECT ${sqlLiteral(`log-${crypto.randomUUID()}`)}, ${sqlLiteral(tenantId)},
           id, 'owner.created', 'tenant_members', ${now}

@@ -4,20 +4,49 @@ import { getOwnerSession, hasOwnerSession, isDemoOwnerMode, logoutOwner, type Ow
 import { getDefaultPageContent } from "../data/sampleData";
 import { PageContentNotice } from "./PageContentNotice";
 
-const navItems = [
+type NavItem = {
+  to: string;
+  label: string;
+  icon: string;
+  exact?: boolean;
+  permission?: string;
+  mainOnly?: boolean;
+};
+
+const navItems: NavItem[] = [
   { to: "/owner", label: "Dashboard", icon: "▦", exact: true },
-  { to: "/owner/transactions", label: "Riwayat Transaksi", icon: "↔" },
-  { to: "/owner/products", label: "Manajemen Produk", icon: "◫" },
-  { to: "/owner/recipes", label: "Resep & Komposisi", icon: "❯" },
-  { to: "/owner/stock", label: "Stok Bahan Baku", icon: "▤" },
-  { to: "/owner/analysis", label: "Analisis Persediaan", icon: "◔" },
-  { to: "/owner/purchase-orders", label: "Restock & Reseller", icon: "➜" },
-  { to: "/owner/reports", label: "Laporan Penjualan", icon: "▥" },
-  { to: "/owner/settings", label: "Pengaturan", icon: "⚙" },
-  { to: "/owner/menu-customization", label: "Menu & Opsi", icon: "✦" },
-  { to: "/owner/flexible-settings", label: "Pengaturan Fleksibel", icon: "◈" },
-  { to: "/owner/accounts", label: "Akun Owner", icon: "👤" },
+  { to: "/owner/transactions", label: "Riwayat Transaksi", icon: "↔", permission: "transactions" },
+  { to: "/owner/products", label: "Manajemen Produk", icon: "◫", permission: "products" },
+  { to: "/owner/recipes", label: "Resep & Komposisi", icon: "❯", permission: "recipes" },
+  { to: "/owner/stock", label: "Stok Bahan Baku", icon: "▤", permission: "stock" },
+  { to: "/owner/analysis", label: "Analisis Persediaan", icon: "◔", permission: "analysis" },
+  { to: "/owner/purchase-orders", label: "Restock & Reseller", icon: "➜", permission: "restock" },
+  { to: "/owner/reports", label: "Laporan Penjualan", icon: "▥", permission: "reports" },
+  { to: "/owner/settings", label: "Pengaturan", icon: "⚙", permission: "settings" },
+  { to: "/owner/menu-customization", label: "Menu & Opsi", icon: "✦", permission: "menu" },
+  { to: "/owner/flexible-settings", label: "Pengaturan Fleksibel", icon: "◈", permission: "flexible" },
+  { to: "/owner/accounts", label: "Akun Owner", icon: "👤", mainOnly: true },
 ];
+
+const routePermissions: Array<{ prefix: string; permission?: string; mainOnly?: boolean }> = [
+  { prefix: "/owner/transactions", permission: "transactions" },
+  { prefix: "/owner/transaction/", permission: "transactions" },
+  { prefix: "/owner/products", permission: "products" },
+  { prefix: "/owner/recipes", permission: "recipes" },
+  { prefix: "/owner/stock", permission: "stock" },
+  { prefix: "/owner/analysis", permission: "analysis" },
+  { prefix: "/owner/purchase-orders", permission: "restock" },
+  { prefix: "/owner/restock-reseller", permission: "restock" },
+  { prefix: "/owner/reports", permission: "reports" },
+  { prefix: "/owner/settings", permission: "settings" },
+  { prefix: "/owner/menu-customization", permission: "menu" },
+  { prefix: "/owner/flexible-settings", permission: "flexible" },
+  { prefix: "/owner/accounts", mainOnly: true },
+];
+
+function requiredRouteAccess(pathname: string) {
+  return routePermissions.find((rule) => pathname.startsWith(rule.prefix)) ?? null;
+}
 
 const pageTitles: Record<string, string> = {
   "/owner": "Dashboard Pemilik Bisnis",
@@ -119,6 +148,20 @@ export function OwnerLayout() {
       : undefined;
   const customSubtitle = content?.subtitle;
   const normalizedPath = location.pathname.startsWith("/owner-demo") ? location.pathname.replace(/^\/owner-demo/, "/owner") : location.pathname;
+  const isMainOwner = demoMode || Boolean(sessionInfo?.isMain);
+  const permissions = sessionInfo?.permissions ?? [];
+  const canAccess = (permission?: string) =>
+    !permission || isMainOwner || permissions.includes(permission);
+  const visibleNavItems = navItems.filter(
+    (item) => (!item.mainOnly || isMainOwner) && canAccess(item.permission),
+  );
+  const routeAccess = requiredRouteAccess(normalizedPath);
+  const accessDenied =
+    !demoMode &&
+    Boolean(sessionInfo) &&
+    !isMainOwner &&
+    Boolean(routeAccess) &&
+    (Boolean(routeAccess?.mainOnly) || !permissions.includes(routeAccess?.permission || ""));
   const title =
     customTitle ??
     pageTitles[normalizedPath] ??
@@ -133,7 +176,7 @@ export function OwnerLayout() {
         <div className="sidebar-tag">{demoMode ? "OWNER DEMO • DUMMY DATA" : "OWNER PORTAL • v2.0"}</div>
         <div className="sidebar-label">MENU UTAMA</div>
         <nav className="sidebar-nav">
-          {navItems.map((item) => {
+          {visibleNavItems.map((item) => {
             const active = item.exact
               ? location.pathname === item.to
               : location.pathname.startsWith(item.to);
@@ -151,7 +194,7 @@ export function OwnerLayout() {
         </nav>
         <div className="sidebar-foot">
           <div className="strong">{sessionInfo?.name || sessionInfo?.email || "Owner Sampaharu"}</div>
-          <div>{sessionInfo ? (sessionInfo.isMain ? "Main Owner • Sampaharu" : "Owner • Sampaharu") : "Owner Portal"}</div>
+          <div>{sessionInfo ? (isMainOwner ? "Main Owner • Sampaharu" : "Staff • Sampaharu") : "Owner Portal"}</div>
           {demoMode && <div className="small muted" style={{ marginTop: 8 }}>Mode demo: data dummy lokal, tidak terhubung ke database produksi.</div>}
           <div style={{ marginTop: 10 }}>
             <Link to="/" className="small">
@@ -189,12 +232,16 @@ export function OwnerLayout() {
           </div>
           <div className="row">
             {demoMode && <span className="badge badge-info">DUMMY DATA</span>}
-            <Link to={resolveTo("/owner/stock-alert")} className="badge badge-warn">
-              2 Peringatan
-            </Link>
-            <Link to={resolveTo("/owner/transactions")} className="btn btn-primary btn-small">
-              Lihat Transaksi
-            </Link>
+            {canAccess("stock") && (
+              <Link to={resolveTo("/owner/stock-alert")} className="badge badge-warn">
+                2 Peringatan
+              </Link>
+            )}
+            {canAccess("transactions") && (
+              <Link to={resolveTo("/owner/transactions")} className="btn btn-primary btn-small">
+                Lihat Transaksi
+              </Link>
+            )}
             <Link to={resolveTo("/owner/states")} className="btn btn-small">
               States
             </Link>
@@ -202,7 +249,20 @@ export function OwnerLayout() {
         </header>
         <main className="owner-content">
           <PageContentNotice />
-          <Outlet />
+          {accessDenied ? (
+            <div className="card">
+              <span className="eyebrow">Akses Dibatasi</span>
+              <h3>Halaman ini khusus Main Owner atau Staff dengan izin terkait</h3>
+              <p className="muted" style={{ marginTop: 8 }}>
+                Akun Anda tidak memiliki hak akses ke halaman ini. Hubungi Main Owner jika Anda memerlukan akses.
+              </p>
+              <Link to={resolveTo("/owner")} className="btn btn-primary" style={{ marginTop: 12 }}>
+                Kembali ke Dashboard
+              </Link>
+            </div>
+          ) : (
+            <Outlet />
+          )}
         </main>
       </div>
     </div>

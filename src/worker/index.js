@@ -5,6 +5,8 @@ import {
   createOwnerToken,
   hashPassword,
   newId,
+  randomCode,
+  sha256Hex,
   verifyCustomerToken,
   verifyOwnerToken,
   verifyPassword,
@@ -61,6 +63,75 @@ const CUSTOMER_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const ALLOWED_ORDER_STATUS = new Set(["Menunggu Pembayaran","Disiapkan Barista","Diproses","Selesai","Batal"]);
 const PAID_LIKE = new Set(["Lunas"]);
 
+// Hak akses staf. Main Owner selalu memiliki seluruh hak akses.
+const ALL_OWNER_PERMISSIONS = [
+  "transactions",
+  "products",
+  "recipes",
+  "stock",
+  "analysis",
+  "restock",
+  "reports",
+  "settings",
+  "menu",
+  "flexible",
+];
+const DEFAULT_STAFF_PERMISSIONS = [...ALL_OWNER_PERMISSIONS];
+
+function parsePermissions(raw) {
+  if (!raw) return [...DEFAULT_STAFF_PERMISSIONS];
+  try {
+    const parsed = JSON.parse(String(raw));
+    if (!Array.isArray(parsed)) return [...DEFAULT_STAFF_PERMISSIONS];
+    return parsed.filter((key) => ALL_OWNER_PERMISSIONS.includes(key));
+  } catch {
+    return [...DEFAULT_STAFF_PERMISSIONS];
+  }
+}
+
+function sanitizePermissions(value) {
+  if (!Array.isArray(value)) return [...DEFAULT_STAFF_PERMISSIONS];
+  return [...new Set(value.map((key) => String(key)).filter((key) => ALL_OWNER_PERMISSIONS.includes(key)))];
+}
+
+function hasPermission(auth, permission) {
+  if (!auth) return false;
+  if (auth.member?.is_main) return true;
+  return Array.isArray(auth.permissions) && auth.permissions.includes(permission);
+}
+
+// Permission yang dibutuhkan sebuah endpoint bisnis. Endpoint yang tidak
+// dipetakan (sesi, logout, ubah password, bootstrap, akun) tidak dibatasi di sini.
+function requiredPermission(method, path) {
+  if (path === "/api/products" && method === "POST") return "products";
+  if (/^\/api\/products\/[^/]+$/.test(path) && (method === "PUT" || method === "DELETE")) return "products";
+  if (/^\/api\/ingredients\/[^/]+$/.test(path) && method === "PUT") return "stock";
+  if (/^\/api\/recipes\/[^/]+$/.test(path) && method === "PUT") return "recipes";
+  if (/^\/api\/orders\/[^/]+$/.test(path) && method === "PATCH") return "transactions";
+  if (/^\/api\/orders\/[^/]+\/status$/.test(path) && method === "PATCH") return "transactions";
+  if (/^\/api\/purchase-orders\/[^/]+$/.test(path) && method === "PATCH") return "restock";
+  if (path === "/api/reseller-shipments" && method === "POST") return "restock";
+  if (/^\/api\/reseller-shipments\/[^/]+$/.test(path) && method === "PATCH") return "restock";
+  if (path === "/api/page-contents" && method === "POST") return "menu";
+  if (path === "/api/flex-settings" && method === "PUT") return "flexible";
+  if (path === "/api/owner/payment-settings" && method === "PUT") return "settings";
+  if (/^\/api\/owner\/orders\/[^/]+\/payment-proof$/.test(path) && method === "GET") return "transactions";
+  if (/^\/api\/owner\/orders\/[^/]+\/verify-payment$/.test(path) && method === "POST") return "transactions";
+  if (path === "/api/owner/reports" && method === "GET") return "reports";
+  return null;
+}
+
+function permissionError(auth, method, path, cors) {
+  const permission = requiredPermission(method, path);
+  if (!permission || hasPermission(auth, permission)) return null;
+  return json(
+    { error: "Akun Anda tidak memiliki hak akses untuk fitur ini. Hubungi Main Owner." },
+    403,
+    cors,
+  );
+}
+
+
 
 function rawId(value) {
   return String(value ?? "").trim().replace(/^#/, "");
@@ -105,12 +176,12 @@ async function requireOwner(request, env, tenantId) {
   );
   const user = await d1First(
     env.DB,
-    "SELECT id, email, name, status FROM users WHERE id = ?",
+    "SELECT id, email, username, name, status FROM users WHERE id = ?",
     claims.uid,
   );
   const member = await d1First(
     env.DB,
-    "SELECT role, status, COALESCE(is_main, 0) AS is_main FROM tenant_members WHERE tenant_id = ? AND user_id = ?",
+    "SELECT role, status, COALESCE(is_main, 0) AS is_main, permissions FROM tenant_members WHERE tenant_id = ? AND user_id = ?",
     tenantId,
     claims.uid,
   );
@@ -122,11 +193,20 @@ async function requireOwner(request, env, tenantId) {
     user.status !== "active" ||
     !member ||
     member.status !== "active" ||
-    (member.role !== "owner" && member.role !== "admin")
+    (member.role !== "owner" && member.role !== "admin" && member.role !== "staff")
   ) {
     return null;
   }
-  return { claims, session, tenant, user, member };
+  const isMain = Number(member.is_main) === 1;
+  return {
+    claims,
+    session,
+    tenant,
+    user,
+    member,
+    isMain,
+    permissions: isMain ? [...ALL_OWNER_PERMISSIONS] : parsePermissions(member.permissions),
+  };
 }
 
 function unauthorized(cors) {
@@ -265,8 +345,7 @@ export default {
           `SELECT COUNT(*) AS count
            FROM tenant_members tm
            JOIN users u ON u.id = tm.user_id
-           WHERE tm.tenant_id = ? AND tm.status = 'active' AND u.status = 'active'
-             AND tm.role IN ('owner','admin')`,
+           WHERE tm.tenant_id = ? AND tm.status = 'active' AND u.status = 'active'`,
           tenantId,
         );
         return Number(row?.count ?? 0);
@@ -284,9 +363,8 @@ export default {
         return /^[a-z0-9._-]{3,32}$/.test(username);
       }
 
-      // Pendaftaran publik Owner default MATI. Akun Owner dibuat oleh Main Owner
-      // (menu Akun Owner) atau lewat scripts/create-owner.mjs. Bisa diaktifkan
-      // hanya jika OWNER_PUBLIC_REGISTRATION="true" diset eksplisit.
+      // Pendaftaran publik Owner default MATI. Akun Owner/Staff dibuat oleh
+      // Main Owner (menu Akun Owner / undangan) atau scripts/create-owner.mjs.
       function publicOwnerRegistrationEnabled() {
         return String(env.OWNER_PUBLIC_REGISTRATION || "").toLowerCase() === "true";
       }
@@ -301,16 +379,17 @@ export default {
       async function ownerState(auth) {
         const rows = await d1All(
           db,
-          `SELECT tm.user_id AS id, u.email, u.username, u.name, tm.role, tm.status, tm.created_at, COALESCE(tm.is_main, 0) AS is_main
+          `SELECT tm.user_id AS id, u.email, u.username, u.name, tm.role, tm.status, tm.created_at,
+                  COALESCE(tm.is_main, 0) AS is_main, tm.permissions
            FROM tenant_members tm
            JOIN users u ON u.id = tm.user_id
-           WHERE tm.tenant_id = ? AND u.status = 'active' AND tm.role IN ('owner','admin')
+           WHERE tm.tenant_id = ? AND u.status = 'active'
            ORDER BY COALESCE(tm.is_main,0) DESC, tm.created_at ASC, u.email ASC`,
           tenantId,
         );
         const activeRows = rows.filter((r) => r.status === "active");
         const inactiveRows = rows.filter((r) => r.status !== "active");
-        // Fallback: if no main flag set (legacy DB), treat earliest active owner as main.
+        // Fallback: if no main flag set (legacy DB), treat earliest active member as main.
         const hasMain = activeRows.some((r) => Number(r.is_main) === 1);
         const normalizedActive = activeRows.map((r, idx) => ({
           ...r,
@@ -330,9 +409,10 @@ export default {
             email: row.email,
             username: row.username ?? "",
             name: row.name ?? "",
-            role: row.is_main ? "main_owner" : "owner",
+            role: row.is_main ? "main_owner" : "staff",
             status: "active",
             isMain: Boolean(row.is_main),
+            permissions: row.is_main ? [...ALL_OWNER_PERMISSIONS] : parsePermissions(row.permissions),
             createdAt: row.created_at,
             isCurrent: row.id === (auth?.user?.id ?? ""),
           })),
@@ -341,9 +421,10 @@ export default {
             email: row.email,
             username: row.username ?? "",
             name: row.name ?? "",
-            role: "owner",
+            role: "staff",
             status: row.status,
             isMain: false,
+            permissions: parsePermissions(row.permissions),
             createdAt: row.created_at,
             isCurrent: false,
           })),
@@ -355,7 +436,7 @@ export default {
         if (!auth) return { auth: null, error: unauthorized(cors) };
         const state = await ownerState(auth);
         if (!state.currentIsMain) {
-          return { auth: null, error: json({ error: "Hanya Main Owner yang dapat mengelola akun Owner." }, 403, cors) };
+          return { auth: null, error: json({ error: "Hanya Main Owner yang dapat mengelola akun." }, 403, cors) };
         }
         return { auth, state, error: null };
       }
@@ -591,21 +672,24 @@ export default {
         const user = usingEmail
           ? await d1First(db, "SELECT * FROM users WHERE email = ? COLLATE NOCASE", normalizeEmail(rawIdentifier))
           : await d1First(db, "SELECT * FROM users WHERE username = ? COLLATE NOCASE", normalizeUsername(rawIdentifier));
-        if (!user || user.status !== "active") {
-          return json({ error: "Email/username atau kata sandi Owner tidak valid." }, 401, cors);
+        if (!user) {
+          return json({ error: usingEmail ? "Email belum terdaftar." : "Username belum terdaftar." }, 404, cors);
+        }
+        if (user.status !== "active") {
+          return json({ error: "Akun dinonaktifkan. Hubungi Main Owner." }, 403, cors);
         }
         if (!(await verifyPassword(password, user.password_hash))) {
-          return json({ error: "Email/username atau kata sandi Owner tidak valid." }, 401, cors);
+          return json({ error: "Kata sandi salah." }, 401, cors);
         }
 
         const member = await d1First(
           db,
-          "SELECT *, COALESCE(is_main, 0) AS is_main FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active' AND role IN ('owner','admin')",
+          "SELECT *, COALESCE(is_main, 0) AS is_main FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND role IN ('owner','admin','staff')",
           tenantId,
           user.id,
         );
-        if (!member) {
-          return json({ error: "Email/username atau kata sandi Owner tidak valid." }, 401, cors);
+        if (!member || member.status !== "active") {
+          return json({ error: "Akun dinonaktifkan atau tidak memiliki akses ke portal ini. Hubungi Main Owner." }, 403, cors);
         }
         const tenant = await d1First(
           db,
@@ -614,14 +698,20 @@ export default {
         );
         if (!tenant) return json({ error: "Tenant tidak aktif." }, 403, cors);
 
+        const isMain = Number(member.is_main) === 1;
+        const permissions = isMain ? [...ALL_OWNER_PERMISSIONS] : parsePermissions(member.permissions);
         const state = await ownerState({ user });
         const token = await createSessionToken(user, member, secret);
         return json({
           token,
           demo: false,
+          id: user.id,
           email: user.email,
+          username: user.username ?? "",
           name: user.name ?? "",
-          isMain: state.currentIsMain,
+          role: isMain ? "main_owner" : "staff",
+          isMain: state.currentIsMain || isMain,
+          permissions,
         }, 200, cors);
       }
 
@@ -633,6 +723,7 @@ export default {
         return json({
           publicRegistration,
           adminManaged: true,
+          inviteRequired: true,
           canRegister,
           maxOwners: 5,
           activeCount: count,
@@ -840,20 +931,26 @@ export default {
       if (path === "/api/owner/session" && method === "GET") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const state = await ownerState(auth);
         return json({
           ok: true,
           demo: false,
           id: auth.user.id,
           email: auth.user.email,
+          username: auth.user.username ?? "",
           name: auth.user.name ?? "",
-          role: state.currentIsMain ? "main_owner" : "owner",
+          role: state.currentIsMain ? "main_owner" : "staff",
           isMain: state.currentIsMain,
+          permissions: auth.permissions,
         }, 200, cors);
       }
       if (path === "/api/owner/logout" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         await d1Run(
           db,
           "UPDATE owner_sessions SET revoked_at = ? WHERE id = ? AND tenant_id = ? AND revoked_at IS NULL",
@@ -864,21 +961,25 @@ export default {
         return json({ ok: true }, 200, cors);
       }
 
-      // 3b. Kelola akun owner tenant (maks 5)
+      // 3b. Kelola akun tenant (maks 5, khusus Main Owner)
       if (path === "/api/owner/accounts" && method === "GET") {
-        const auth = await requireOwner(request, env, tenantId);
-        if (!auth) return unauthorized(cors);
-        return json(await ownerState(auth), 200, cors);
+        const { state, error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        return json(state, 200, cors);
       }
 
       if (path === "/api/owner/accounts" && method === "POST") {
         const { auth, error } = await requireMainOwner(request, env, tenantId);
         if (error) return error;
         const body = await readJson(request);
+        if (body.role !== undefined && String(body.role) !== "staff") {
+          return json({ error: "Akun baru hanya dapat dibuat sebagai Staff. Main Owner tidak dapat ditambahkan." }, 400, cors);
+        }
         const email = normalizeEmail(body.email);
         const username = normalizeUsername(body.username);
         const password = String(body.password ?? "");
         const name = String(body.name ?? "").trim();
+        const permissions = sanitizePermissions(body.permissions);
         if (!name) return json({ error: "Nama wajib diisi." }, 400, cors);
         if (!validEmail(email)) return json({ error: "Email tidak valid." }, 400, cors);
         if (username && !validUsername(username)) {
@@ -888,7 +989,7 @@ export default {
 
         const count = await ownerCount();
         if (count >= 5) {
-          return json({ error: "Kuota akun Owner sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
+          return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif: 1 Main Owner + 4 Staff)." }, 409, cors);
         }
 
         if (username) {
@@ -900,7 +1001,7 @@ export default {
         let existingMember = null;
         if (existingUser) {
           existingMember = await d1First(db, "SELECT * FROM tenant_members WHERE tenant_id = ? AND user_id = ?", tenantId, existingUser.id);
-          if (existingMember?.status === "active") return json({ error: "Email ini sudah terdaftar sebagai Owner aktif." }, 409, cors);
+          if (existingMember?.status === "active") return json({ error: "Email ini sudah terdaftar sebagai akun aktif." }, 409, cors);
           if (!(await verifyPassword(password, existingUser.password_hash))) {
             return json({ error: "Email ini sudah terdaftar. Gunakan kata sandi akun tersebut atau email lain." }, 409, cors);
           }
@@ -934,32 +1035,32 @@ export default {
           inserted = await d1Run(
             db,
             `UPDATE tenant_members
-             SET role = 'owner', status = 'active', created_at = ?, is_main = 0
+             SET role = 'staff', status = 'active', created_at = ?, is_main = 0, permissions = ?
              WHERE tenant_id = ? AND user_id = ? AND status != 'active'
                AND (
                  SELECT COUNT(*) FROM tenant_members tm_cnt
                  JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
                  WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
                ) < 5`,
-            now, tenantId, userId, tenantId,
+            now, JSON.stringify(permissions), tenantId, userId, tenantId,
           );
         } else {
           inserted = await d1Run(db,
-            `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main)
-             SELECT ?, ?, 'owner', 'active', ?, 0
+            `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main, permissions)
+             SELECT ?, ?, 'staff', 'active', ?, 0, ?
              WHERE (
                SELECT COUNT(*) FROM tenant_members tm_cnt
                JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
                WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
              ) < 5
                AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active')`,
-            tenantId, userId, now, tenantId, tenantId, userId);
+            tenantId, userId, now, JSON.stringify(permissions), tenantId, tenantId, userId);
         }
         if (!inserted.changes) {
           if (!existingUser) {
             await d1Run(db, "DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE user_id = ?)", userId, userId);
           }
-          return json({ error: "Kuota akun Owner sudah penuh atau akun sudah aktif." }, 409, cors);
+          return json({ error: "Kapasitas akun sudah penuh atau akun sudah aktif." }, 409, cors);
         }
         await d1Run(db, `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at) VALUES (?, ?, ?, 'owner.created', ?, ?)`,
           newId("log-"), tenantId, auth.user.id, userId, now);
@@ -984,9 +1085,18 @@ export default {
           return json({ error: "Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip." }, 400, cors);
         }
         const target = await d1First(db,
-          `SELECT tm.user_id, COALESCE(tm.is_main, 0) AS is_main, tm.status FROM tenant_members tm WHERE tm.tenant_id=? AND tm.user_id=?`,
+          `SELECT tm.user_id, COALESCE(tm.is_main, 0) AS is_main, tm.status, tm.permissions FROM tenant_members tm WHERE tm.tenant_id=? AND tm.user_id=?`,
           tenantId, targetUserId);
-        if (!target) return json({ error: "Akun Owner tidak ditemukan." }, 404, cors);
+        if (!target) return json({ error: "Akun tidak ditemukan." }, 404, cors);
+
+        const nextPassword = body.newPassword !== undefined
+          ? String(body.newPassword)
+          : body.password !== undefined
+            ? String(body.password)
+            : "";
+        if (nextPassword && nextPassword.length < 8) {
+          return json({ error: "Kata sandi baru minimal 8 karakter." }, 400, cors);
+        }
 
         const nextStatus = body.status === undefined ? target.status : String(body.status);
         if (nextStatus !== "active" && nextStatus !== "disabled") {
@@ -1017,22 +1127,57 @@ export default {
             tenantId, targetUserId, tenantId,
           );
           if (!reactivated.changes) {
-            return json({ error: "Kuota akun Owner sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
+            return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
           }
         } else if (nextStatus === "disabled" && target.status === "active") {
           await d1Run(db, "UPDATE tenant_members SET status = 'disabled' WHERE tenant_id = ? AND user_id = ?", tenantId, targetUserId);
           await d1Run(db, "UPDATE owner_sessions SET revoked_at = ? WHERE tenant_id = ? AND user_id = ? AND revoked_at IS NULL", Date.now(), tenantId, targetUserId);
         }
 
-        await d1Run(
-          db,
-          "UPDATE users SET name=?, email=?, username = CASE WHEN ? = 1 THEN NULLIF(?, '') ELSE username END WHERE id=?",
-          name,
-          email,
-          body.username !== undefined ? 1 : 0,
-          username,
-          targetUserId,
-        );
+        if (body.permissions !== undefined && Number(target.is_main) !== 1) {
+          const permissions = sanitizePermissions(body.permissions);
+          await d1Run(
+            db,
+            "UPDATE tenant_members SET permissions = ? WHERE tenant_id = ? AND user_id = ?",
+            JSON.stringify(permissions),
+            tenantId,
+            targetUserId,
+          );
+        }
+
+        if (nextPassword) {
+          const nextHash = await hashPassword(nextPassword);
+          await d1Run(
+            db,
+            "UPDATE users SET name=?, email=?, username = CASE WHEN ? = 1 THEN NULLIF(?, '') ELSE username END, password_hash=? WHERE id=?",
+            name,
+            email,
+            body.username !== undefined ? 1 : 0,
+            username,
+            nextHash,
+            targetUserId,
+          );
+          // Reset kata sandi mencabut sesi lama akun tersebut agar kredensial
+          // lama tidak lagi berlaku. Sesi Main Owner yang sedang dipakai tetap aktif.
+          await d1Run(
+            db,
+            "UPDATE owner_sessions SET revoked_at = ? WHERE tenant_id = ? AND user_id = ? AND revoked_at IS NULL AND id != ?",
+            Date.now(),
+            tenantId,
+            targetUserId,
+            auth.claims.jti,
+          );
+        } else {
+          await d1Run(
+            db,
+            "UPDATE users SET name=?, email=?, username = CASE WHEN ? = 1 THEN NULLIF(?, '') ELSE username END WHERE id=?",
+            name,
+            email,
+            body.username !== undefined ? 1 : 0,
+            username,
+            targetUserId,
+          );
+        }
         await d1Run(db, `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at) VALUES (?, ?, ?, 'owner.updated', ?, ?)`,
           newId("log-"), tenantId, auth.user.id, targetUserId, Date.now());
         return json(await ownerState(auth), 200, cors);
@@ -1071,6 +1216,8 @@ export default {
       if (path === "/api/owner/change-password" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const currentPassword = String(body.currentPassword ?? "");
         const newPassword = String(body.newPassword ?? "");
@@ -1107,6 +1254,236 @@ export default {
         return json({ ok: true, message: "Kata sandi berhasil diubah." }, 200, cors);
       }
 
+      // 3c. Undangan akun Staff. Hanya Main Owner yang dapat membuat undangan;
+      // pendaftaran mandiri tetap tertutup tanpa kode undangan yang valid.
+      if (path === "/api/owner/invites" && method === "GET") {
+        const { error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        const rows = await d1All(
+          db,
+          `SELECT id, permissions, expires_at, used_at, used_by, revoked_at, created_at
+           FROM owner_invites WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 50`,
+          tenantId,
+        );
+        return json({
+          invites: rows.map((row) => ({
+            id: row.id,
+            permissions: parsePermissions(row.permissions),
+            expiresAt: row.expires_at,
+            usedAt: row.used_at,
+            revokedAt: row.revoked_at,
+            createdAt: row.created_at,
+            status: row.revoked_at
+              ? "revoked"
+              : row.used_at
+                ? "used"
+                : Number(row.expires_at) <= Date.now()
+                  ? "expired"
+                  : "active",
+          })),
+          maxOwners: 5,
+          activeCount: await ownerCount(),
+        }, 200, cors);
+      }
+
+      if (path === "/api/owner/invites" && method === "POST") {
+        const { auth, error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        if ((await ownerCount()) >= 5) {
+          return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
+        }
+        const body = await readJson(request);
+        const permissions = sanitizePermissions(body.permissions);
+        const requestedHours = Number(body.expiresInHours);
+        const hours = Number.isFinite(requestedHours)
+          ? Math.min(168, Math.max(1, Math.round(requestedHours)))
+          : 72;
+        const code = randomCode(24);
+        const codeHash = await sha256Hex(code);
+        const now = Date.now();
+        const id = newId("inv-");
+        const expiresAt = now + hours * 60 * 60 * 1000;
+        await d1Run(
+          db,
+          `INSERT INTO owner_invites (id, tenant_id, code_hash, created_by, permissions, expires_at, used_at, used_by, revoked_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?)`,
+          id, tenantId, codeHash, auth.user.id, JSON.stringify(permissions), expiresAt, now,
+        );
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.invite_created', ?, ?)`,
+          newId("log-"), tenantId, auth.user.id, id, now,
+        );
+        return json({
+          invite: { id, code, permissions, expiresAt, createdAt: now },
+          message: "Tautan undangan berhasil dibuat. Kode hanya ditampilkan sekali.",
+        }, 201, cors);
+      }
+
+      const ownerInviteMatch = path.match(/^\/api\/owner\/invites\/([^/]+)$/);
+      if (ownerInviteMatch && method === "DELETE") {
+        const { auth, error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        const inviteId = decodeURIComponent(ownerInviteMatch[1]);
+        const result = await d1Run(
+          db,
+          `UPDATE owner_invites SET revoked_at = ?
+           WHERE id = ? AND tenant_id = ? AND used_at IS NULL AND revoked_at IS NULL`,
+          Date.now(), inviteId, tenantId,
+        );
+        if (!result.changes) {
+          return json({ error: "Undangan tidak ditemukan atau sudah digunakan." }, 404, cors);
+        }
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.invite_revoked', ?, ?)`,
+          newId("log-"), tenantId, auth.user.id, inviteId, Date.now(),
+        );
+        return json({ ok: true }, 200, cors);
+      }
+
+      if (path === "/api/owner/invite-info" && method === "GET") {
+        const code = String(url.searchParams.get("code") || "").trim();
+        if (!code) return json({ valid: false, error: "Kode undangan wajib diisi." }, 400, cors);
+        const invite = await d1First(
+          db,
+          "SELECT * FROM owner_invites WHERE tenant_id = ? AND code_hash = ?",
+          tenantId,
+          await sha256Hex(code),
+        );
+        const count = await ownerCount();
+        const tenant = await d1First(db, "SELECT name FROM tenants WHERE id = ?", tenantId);
+        let reason = "";
+        if (!invite) reason = "Kode undangan tidak ditemukan.";
+        else if (invite.revoked_at) reason = "Undangan sudah dibatalkan.";
+        else if (invite.used_at) reason = "Undangan sudah pernah digunakan.";
+        else if (Number(invite.expires_at) <= Date.now()) reason = "Undangan sudah kedaluwarsa.";
+        else if (count >= 5) reason = "Kapasitas akun sudah penuh.";
+        return json({
+          valid: !reason,
+          reason,
+          tenantName: tenant?.name || "Sampaharu",
+          role: "staff",
+          permissions: parsePermissions(invite?.permissions),
+          expiresAt: invite?.expires_at ?? null,
+          activeCount: count,
+          maxOwners: 5,
+          slotsLeft: Math.max(0, 5 - count),
+        }, 200, cors);
+      }
+
+      if (path === "/api/owner/register-invite" && method === "POST") {
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) return json({ error: "Autentikasi belum dikonfigurasi." }, 500, cors);
+        const body = await readJson(request);
+        const code = String(body.code ?? "").trim();
+        const email = normalizeEmail(body.email);
+        const username = normalizeUsername(body.username);
+        const password = String(body.password ?? "");
+        const name = String(body.name ?? "").trim();
+        if (!code) return json({ error: "Kode undangan wajib diisi." }, 400, cors);
+        if (!name) return json({ error: "Nama lengkap wajib diisi." }, 400, cors);
+        if (!validEmail(email)) return json({ error: "Format email tidak valid." }, 400, cors);
+        if (!username) return json({ error: "Username wajib diisi." }, 400, cors);
+        if (!validUsername(username)) {
+          return json({ error: "Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip." }, 400, cors);
+        }
+        if (password.length < 8) return json({ error: "Kata sandi minimal 8 karakter." }, 400, cors);
+
+        const invite = await d1First(
+          db,
+          "SELECT * FROM owner_invites WHERE tenant_id = ? AND code_hash = ?",
+          tenantId,
+          await sha256Hex(code),
+        );
+        if (!invite || invite.revoked_at || invite.used_at || Number(invite.expires_at) <= Date.now()) {
+          return json({ error: "Undangan tidak valid atau sudah kedaluwarsa. Hubungi Main Owner." }, 410, cors);
+        }
+        if ((await ownerCount()) >= 5) {
+          return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
+        }
+        const existing = await d1First(
+          db,
+          "SELECT id FROM users WHERE email = ? COLLATE NOCASE OR username = ? COLLATE NOCASE",
+          email,
+          username,
+        );
+        if (existing) return json({ error: "Email atau username sudah terdaftar." }, 409, cors);
+
+        const userId = newId("usr-");
+        const now = Date.now();
+        const passwordHash = await hashPassword(password);
+        try {
+          await d1Run(
+            db,
+            `INSERT INTO users (id, email, username, password_hash, name, status, created_at)
+             VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+            userId, email, username, passwordHash, name, now,
+          );
+        } catch (err) {
+          if (/UNIQUE/i.test(String(err?.message || err))) {
+            return json({ error: "Email atau username sudah terdaftar." }, 409, cors);
+          }
+          throw err;
+        }
+
+        const permissions = parsePermissions(invite.permissions);
+        let inserted;
+        try {
+          inserted = await d1Run(
+            db,
+            `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main, permissions)
+             SELECT ?, ?, 'staff', 'active', ?, 0, ?
+             WHERE (
+               SELECT COUNT(*) FROM tenant_members tm_cnt
+               JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
+               WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
+             ) < 5`,
+            tenantId, userId, now, JSON.stringify(permissions), tenantId,
+          );
+        } catch (err) {
+          if (/MAX_ACCOUNTS_REACHED/i.test(String(err?.message || err))) inserted = { changes: 0 };
+          else throw err;
+        }
+        if (!inserted?.changes) {
+          await d1Run(db, "DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE user_id = ?)", userId, userId);
+          return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
+        }
+
+        const claimed = await d1Run(
+          db,
+          `UPDATE owner_invites SET used_at = ?, used_by = ?
+           WHERE id = ? AND used_at IS NULL AND revoked_at IS NULL AND expires_at > ?`,
+          now, userId, invite.id, now,
+        );
+        if (!claimed.changes) {
+          await d1Run(db, "DELETE FROM tenant_members WHERE tenant_id = ? AND user_id = ?", tenantId, userId);
+          await d1Run(db, "DELETE FROM users WHERE id = ? AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE user_id = ?)", userId, userId);
+          return json({ error: "Undangan sudah digunakan. Hubungi Main Owner." }, 410, cors);
+        }
+
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, ?, 'owner.registered_invite', ?, ?)`,
+          newId("log-"), tenantId, userId, userId, now,
+        );
+        const token = await createSessionToken({ id: userId, email }, { role: "staff" }, secret);
+        return json({
+          token,
+          demo: false,
+          id: userId,
+          email,
+          username,
+          name,
+          role: "staff",
+          isMain: false,
+          permissions,
+        }, 201, cors);
+      }
+
       // 4 & 5. Bootstrap
       if (path === "/api/bootstrap" && method === "GET") {
         return json(await buildBootstrap(env, context), 200, cors);
@@ -1114,6 +1491,8 @@ export default {
       if (path === "/api/owner/bootstrap" && method === "GET") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         return json(
           await buildBootstrap(env, context, { includeOwnerData: true }),
           200,
@@ -1125,6 +1504,8 @@ export default {
       if (path === "/api/assets" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const scopedKey = await putR2Asset(
           env,
@@ -1144,6 +1525,8 @@ export default {
       if (match && method === "PUT") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = decodeURIComponent(match[1]);
         const body = await readJson(request);
         const existing = await d1First(
@@ -1198,6 +1581,8 @@ export default {
       if (match && method === "DELETE") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = decodeURIComponent(match[1]);
         const existing = await d1First(
           db,
@@ -1223,6 +1608,8 @@ export default {
       if (path === "/api/products" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const price = Number(body.price);
         if (!String(body.name ?? "").trim() || !Number.isFinite(price) || price <= 0) {
@@ -1258,6 +1645,8 @@ export default {
       if (match && method === "PUT") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = decodeURIComponent(match[1]);
         const body = await readJson(request);
         const existing = await d1First(
@@ -1314,6 +1703,8 @@ export default {
       if (match && method === "PUT") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const productId = decodeURIComponent(match[1]);
         const body = await readJson(request);
         const items = body.items;
@@ -1508,6 +1899,8 @@ export default {
       if (match && method === "PATCH") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const status = String(body.status ?? "");
@@ -1540,6 +1933,8 @@ export default {
       if (match && method === "PATCH") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const existing = await d1First(
@@ -1637,6 +2032,8 @@ export default {
       if (match && method === "PATCH") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const status = String(body.status ?? "");
@@ -1698,6 +2095,8 @@ export default {
       if (path === "/api/reseller-shipments" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const reseller = String(body.reseller ?? "").trim();
         const item = String(body.item ?? "").trim();
@@ -1743,6 +2142,8 @@ export default {
       if (match && method === "PATCH") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const status = String(body.status ?? "");
@@ -1772,6 +2173,8 @@ export default {
       if (path === "/api/page-contents" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const pageKey = String(body.pageKey ?? "").trim();
         const title = String(body.title ?? "").trim();
@@ -1805,6 +2208,8 @@ export default {
       if (path === "/api/flex-settings" && method === "PUT") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const sections = body.sections;
         if (!Array.isArray(sections)) {
@@ -1838,6 +2243,8 @@ export default {
       if (path === "/api/owner/payment-settings" && method === "PUT") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const body = await readJson(request);
         const merchantName = String(body.qrisMerchantName ?? "").trim().slice(0, 120);
         const instructions = String(body.qrisInstructions ?? "").trim().slice(0, 500);
@@ -1901,6 +2308,8 @@ export default {
       if (match && method === "GET") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const order = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
         if (!order || !order.payment_proof_key) return json({ error: "Bukti transfer tidak ditemukan." }, 404, cors);
@@ -1914,6 +2323,8 @@ export default {
       if (match && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const id = rawId(decodeURIComponent(match[1]));
         const body = await readJson(request);
         const action = String(body.action || "");
@@ -1999,6 +2410,8 @@ export default {
       if (path === "/api/owner/reports" && method === "GET") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
+        const denied = permissionError(auth, method, path, cors);
+        if (denied) return denied;
         const period = String(url.searchParams.get("period") || "today");
         const now = Date.now();
         const startOfDay = new Date(); startOfDay.setHours(0,0,0,0);

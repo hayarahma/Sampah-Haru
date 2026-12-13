@@ -3,13 +3,31 @@ import { Card, PageHeader, StatusBadge } from "../../components/ui";
 import {
   addOwnerAccount,
   changeOwnerPassword,
+  createOwnerInvite,
   deleteOwnerAccount,
   isDemoOwnerMode,
   listOwnerAccounts,
+  listOwnerInvites,
+  revokeOwnerInvite,
   updateOwnerAccount,
   type OwnerAccount,
   type OwnerAccountsState,
+  type OwnerInvite,
 } from "../../context/AppContext";
+
+const PERMISSION_OPTIONS: Array<{ key: string; label: string; description: string }> = [
+  { key: "transactions", label: "Transaksi", description: "Riwayat, status, dan verifikasi pembayaran" },
+  { key: "products", label: "Produk", description: "Tambah, edit, dan hapus produk" },
+  { key: "recipes", label: "Resep", description: "Komposisi bahan per produk" },
+  { key: "stock", label: "Stok", description: "Stok bahan baku dan opname" },
+  { key: "analysis", label: "Analisis", description: "EOQ, safety stock, dan ROP" },
+  { key: "restock", label: "Restock", description: "Purchase order dan pengiriman reseller" },
+  { key: "reports", label: "Laporan", description: "Laporan penjualan dan profitabilitas" },
+  { key: "settings", label: "Pengaturan", description: "Pembayaran dan pengaturan toko" },
+  { key: "menu", label: "Menu", description: "Menu dan opsi produk" },
+  { key: "flexible", label: "Fleksibel", description: "Pengaturan fleksibel multi-owner" },
+];
+const DEFAULT_PERMISSIONS = PERMISSION_OPTIONS.map((option) => option.key);
 
 const DEMO_OWNER_ACCOUNTS: OwnerAccountsState = {
   canRegister: true,
@@ -19,8 +37,30 @@ const DEMO_OWNER_ACCOUNTS: OwnerAccountsState = {
   currentUserId: "demo-owner-1",
   currentIsMain: true,
   owners: [
-    { id: "demo-owner-1", email: "owner@sampaharu.local", name: "Main Owner (Demo)", role: "main_owner", isMain: true, status: "active", createdAt: Date.now() - 86400000, isCurrent: true },
-    { id: "demo-owner-2", email: "kasir@sampaharu.local", name: "Kasir Demo", role: "owner", isMain: false, status: "active", createdAt: Date.now() - 3600000, isCurrent: false },
+    {
+      id: "demo-owner-1",
+      email: "owner@sampaharu.local",
+      username: "owner",
+      name: "Main Owner (Demo)",
+      role: "main_owner",
+      isMain: true,
+      status: "active",
+      permissions: DEFAULT_PERMISSIONS,
+      createdAt: Date.now() - 86400000,
+      isCurrent: true,
+    },
+    {
+      id: "demo-owner-2",
+      email: "kasir@sampaharu.local",
+      username: "kasir",
+      name: "Kasir Demo",
+      role: "staff",
+      isMain: false,
+      status: "active",
+      permissions: ["transactions", "products", "stock"],
+      createdAt: Date.now() - 3600000,
+      isCurrent: false,
+    },
   ],
   inactiveOwners: [],
 };
@@ -46,6 +86,53 @@ function formatDate(timestamp?: number) {
   }
 }
 
+function formatDateTime(timestamp?: number | null) {
+  if (!timestamp || !Number.isFinite(timestamp)) return "-";
+  try {
+    return new Date(timestamp).toLocaleString("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "-";
+  }
+}
+
+function PermissionPicker({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: string[];
+  onChange: (next: string[]) => void;
+  disabled?: boolean;
+}) {
+  const toggle = (key: string) => {
+    onChange(value.includes(key) ? value.filter((item) => item !== key) : [...value, key]);
+  };
+  return (
+    <div className="permission-grid">
+      {PERMISSION_OPTIONS.map((option) => (
+        <label key={option.key} className={`permission-option ${value.includes(option.key) ? "checked" : ""}`}>
+          <input
+            type="checkbox"
+            checked={value.includes(option.key)}
+            onChange={() => toggle(option.key)}
+            disabled={disabled}
+          />
+          <span>
+            <strong>{option.label}</strong>
+            <span className="small muted">{option.description}</span>
+          </span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 export function OwnerAccountsPage() {
   const [state, setState] = useState<OwnerAccountsState>(emptyState);
   const [loading, setLoading] = useState(true);
@@ -56,6 +143,7 @@ export function OwnerAccountsPage() {
   const [newEmail, setNewEmail] = useState("");
   const [newUsername, setNewUsername] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [newPermissions, setNewPermissions] = useState<string[]>(DEFAULT_PERMISSIONS);
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [adding, setAdding] = useState(false);
 
@@ -64,6 +152,9 @@ export function OwnerAccountsPage() {
   const [editEmail, setEditEmail] = useState("");
   const [editUsername, setEditUsername] = useState("");
   const [editStatus, setEditStatus] = useState<"active" | "disabled">("active");
+  const [editPassword, setEditPassword] = useState("");
+  const [editPermissions, setEditPermissions] = useState<string[]>(DEFAULT_PERMISSIONS);
+  const [showEditPassword, setShowEditPassword] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const [deletingTarget, setDeletingTarget] = useState<OwnerAccount | null>(null);
@@ -75,6 +166,13 @@ export function OwnerAccountsPage() {
   const [showPasswords, setShowPasswords] = useState(false);
   const [changing, setChanging] = useState(false);
 
+  const [invites, setInvites] = useState<OwnerInvite[]>([]);
+  const [invitePermissions, setInvitePermissions] = useState<string[]>(DEFAULT_PERMISSIONS);
+  const [inviteHours, setInviteHours] = useState(72);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [createdInvite, setCreatedInvite] = useState<{ code: string; expiresAt: number } | null>(null);
+  const [copied, setCopied] = useState(false);
+
   const demoMode = isDemoOwnerMode();
   const load = async () => {
     setLoading(true);
@@ -85,9 +183,15 @@ export function OwnerAccountsPage() {
       return;
     }
     try {
-      setState(await listOwnerAccounts());
+      const data = await listOwnerAccounts();
+      setState(data);
+      if (data.currentIsMain) {
+        await listOwnerInvites()
+          .then((listing) => setInvites(listing.invites))
+          .catch(() => setInvites([]));
+      }
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Gagal memuat akun Owner.");
+      setError(caught instanceof Error ? caught.message : "Gagal memuat akun.");
     } finally {
       setLoading(false);
     }
@@ -101,17 +205,22 @@ export function OwnerAccountsPage() {
   const slotsUsed = state.activeCount ?? state.owners.length;
   const slotsLeft = state.slotsLeft ?? Math.max(0, state.maxOwners - slotsUsed);
   const inactiveOwners = state.inactiveOwners ?? [];
+  const capacityFull = slotsUsed >= state.maxOwners;
 
   const submitAdd = async (event: FormEvent) => {
     event.preventDefault();
     setMessage("");
     setError("");
     if (demoMode) {
-      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      setError("Mode demo: perubahan akun dinonaktifkan.");
       return;
     }
     if (!isMain) {
-      setError("Hanya Main Owner yang dapat menambah akun Owner.");
+      setError("Hanya Main Owner yang dapat menambah akun.");
+      return;
+    }
+    if (capacityFull) {
+      setError(`Kapasitas akun sudah penuh (${slotsUsed}/${state.maxOwners}). Nonaktifkan atau hapus Staff terlebih dahulu.`);
       return;
     }
     if (!newName.trim() || !newEmail.trim() || !newPassword) {
@@ -128,14 +237,21 @@ export function OwnerAccountsPage() {
     }
     setAdding(true);
     try {
-      setState(await addOwnerAccount(newName.trim(), newEmail.trim(), newPassword, newUsername.trim().toLowerCase()));
+      setState(await addOwnerAccount(
+        newName.trim(),
+        newEmail.trim(),
+        newPassword,
+        newUsername.trim().toLowerCase(),
+        newPermissions,
+      ));
       setNewName("");
       setNewEmail("");
       setNewUsername("");
       setNewPassword("");
-      setMessage("Akun Owner baru berhasil ditambahkan dan langsung aktif.");
+      setNewPermissions(DEFAULT_PERMISSIONS);
+      setMessage("Akun Staff baru berhasil ditambahkan dan langsung aktif.");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Gagal menambah akun Owner.");
+      setError(caught instanceof Error ? caught.message : "Gagal menambah akun Staff.");
     } finally {
       setAdding(false);
     }
@@ -147,6 +263,8 @@ export function OwnerAccountsPage() {
     setEditEmail(owner.email || "");
     setEditUsername(owner.username || "");
     setEditStatus(owner.status === "disabled" ? "disabled" : "active");
+    setEditPermissions(owner.permissions?.length ? owner.permissions : DEFAULT_PERMISSIONS);
+    setEditPassword("");
     setMessage("");
     setError("");
   };
@@ -155,11 +273,11 @@ export function OwnerAccountsPage() {
     event.preventDefault();
     if (!editing) return;
     if (demoMode) {
-      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      setError("Mode demo: perubahan akun dinonaktifkan.");
       return;
     }
     if (!isMain) {
-      setError("Hanya Main Owner yang dapat mengedit akun Owner.");
+      setError("Hanya Main Owner yang dapat mengedit akun.");
       return;
     }
     if (!editName.trim() || !editEmail.trim()) {
@@ -170,23 +288,41 @@ export function OwnerAccountsPage() {
       setError("Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip.");
       return;
     }
+    if (editPassword && editPassword.length < 8) {
+      setError("Kata sandi baru minimal 8 karakter.");
+      return;
+    }
     setSavingEdit(true);
     setError("");
     setMessage("");
     try {
-      const payload: { name: string; email: string; username?: string; status?: "active" | "disabled" } = {
+      const payload: {
+        name: string;
+        email: string;
+        username?: string;
+        status?: "active" | "disabled";
+        permissions?: string[];
+        password?: string;
+      } = {
         name: editName.trim(),
         email: editEmail.trim(),
         username: editUsername.trim().toLowerCase(),
       };
       if (!editing.isMain) {
         payload.status = editStatus;
+        payload.permissions = editPermissions;
       }
+      if (editPassword) payload.password = editPassword;
       setState(await updateOwnerAccount(editing.id, payload));
-      setMessage("Akun Owner berhasil diperbarui.");
+      setMessage(
+        editPassword
+          ? "Akun diperbarui dan kata sandi Staff berhasil direset."
+          : "Akun berhasil diperbarui.",
+      );
       setEditing(null);
+      setEditPassword("");
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Gagal memperbarui akun Owner.");
+      setError(caught instanceof Error ? caught.message : "Gagal memperbarui akun.");
     } finally {
       setSavingEdit(false);
     }
@@ -197,12 +333,12 @@ export function OwnerAccountsPage() {
     setMessage("");
     setError("");
     if (demoMode) {
-      setError("Mode demo: perubahan akun owner dinonaktifkan.");
+      setError("Mode demo: perubahan akun dinonaktifkan.");
       setDeletingTarget(null);
       return;
     }
     if (!isMain) {
-      setError("Hanya Main Owner yang dapat menghapus akun Owner.");
+      setError("Hanya Main Owner yang dapat menghapus akun.");
       setDeletingTarget(null);
       return;
     }
@@ -214,11 +350,11 @@ export function OwnerAccountsPage() {
     setDeleting(true);
     try {
       setState(await deleteOwnerAccount(deletingTarget.id));
-      setMessage(`Akun Owner ${deletingTarget.email} dihapus dan seluruh sesinya telah dicabut.`);
+      setMessage(`Akun ${deletingTarget.email} dihapus dan seluruh sesinya telah dicabut. Data bisnis tidak dihapus.`);
       if (editing?.id === deletingTarget.id) setEditing(null);
       setDeletingTarget(null);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Gagal menghapus akun Owner.");
+      setError(caught instanceof Error ? caught.message : "Gagal menghapus akun.");
     } finally {
       setDeleting(false);
     }
@@ -258,6 +394,57 @@ export function OwnerAccountsPage() {
     }
   };
 
+  const submitInvite = async (event: FormEvent) => {
+    event.preventDefault();
+    setMessage("");
+    setError("");
+    setCopied(false);
+    if (demoMode) {
+      setError("Mode demo: undangan dinonaktifkan.");
+      return;
+    }
+    if (capacityFull) {
+      setError("Kapasitas akun sudah penuh. Undangan tidak dapat dibuat.");
+      return;
+    }
+    setCreatingInvite(true);
+    try {
+      const result = await createOwnerInvite(invitePermissions, inviteHours);
+      setCreatedInvite({ code: result.invite.code, expiresAt: result.invite.expiresAt });
+      setMessage(result.message || "Undangan berhasil dibuat.");
+      const listing = await listOwnerInvites().catch(() => null);
+      if (listing) setInvites(listing.invites);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Gagal membuat undangan.");
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const copyInvite = async () => {
+    if (!createdInvite) return;
+    const link = `${window.location.origin}/owner/login?invite=${encodeURIComponent(createdInvite.code)}&mode=register`;
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+      setError("Tidak dapat menyalin otomatis. Salin tautan secara manual.");
+    }
+  };
+
+  const handleRevokeInvite = async (invite: OwnerInvite) => {
+    setMessage("");
+    setError("");
+    try {
+      await revokeOwnerInvite(invite.id);
+      setInvites((current) => current.map((item) => (item.id === invite.id ? { ...item, status: "revoked", revokedAt: Date.now() } : item)));
+      setMessage("Undangan dibatalkan.");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Gagal membatalkan undangan.");
+    }
+  };
+
   const currentOwner = state.owners.find((o) => o.isCurrent);
   const currentEmail = currentOwner?.email ?? "-";
 
@@ -266,13 +453,20 @@ export function OwnerAccountsPage() {
       <PageHeader
         eyebrow="Keamanan & Akses"
         title="Kelola Akun Owner"
-        description="Maksimal 5 akun Owner aktif per tenant (1 Main Owner dan maksimal 4 Owner tambahan)."
+        description="Maksimal 5 akun aktif per toko: 1 Main Owner dan maksimal 4 Staff."
         action={<StatusBadge status={`${slotsUsed}/${state.maxOwners} aktif`} />}
       />
 
       {!loading && !isMain && (
         <div className="note note-warning" style={{ marginBottom: 16 }}>
-          Anda masuk sebagai <strong>Owner</strong>. Pengelolaan akun Owner (tambah, edit, ubah status, dan hapus akun) hanya dapat dilakukan oleh <strong>Main Owner</strong>.
+          Anda masuk sebagai <strong>Staff</strong>. Pengelolaan akun hanya dapat dilakukan oleh <strong>Main Owner</strong>.
+        </div>
+      )}
+
+      {capacityFull && isMain && (
+        <div className="note note-warning" style={{ marginBottom: 16 }}>
+          Kapasitas akun sudah penuh (<strong>{slotsUsed}/{state.maxOwners}</strong>). Nonaktifkan atau hapus
+          Staff terlebih dahulu untuk menambah akun baru.
         </div>
       )}
 
@@ -280,7 +474,7 @@ export function OwnerAccountsPage() {
       {error && <div className="note note-danger" style={{ marginBottom: 16 }}>{error}</div>}
 
       <div className={isMain ? "grid-2" : "stack"}>
-        <Card title="Daftar Akun Owner">
+        <Card title="Daftar Akun">
           {loading ? (
             <p className="muted">Memuat akun...</p>
           ) : (
@@ -290,9 +484,10 @@ export function OwnerAccountsPage() {
                   <tr>
                     <th>Nama</th>
                     <th>Email</th>
+                    <th>Username</th>
                     <th>Role</th>
                     <th>Status</th>
-                    <th>Tanggal Daftar</th>
+                    <th>Dibuat</th>
                     {isMain && <th>Aksi</th>}
                   </tr>
                 </thead>
@@ -304,10 +499,16 @@ export function OwnerAccountsPage() {
                         {owner.isCurrent && <div className="small muted">Sedang login</div>}
                       </td>
                       <td>{owner.email}</td>
+                      <td>{owner.username || <span className="muted">-</span>}</td>
                       <td>
                         <span className={`badge ${owner.isMain ? "badge-ok" : "badge-info"}`}>
-                          {owner.isMain ? "Main Owner" : "Owner"}
+                          {owner.isMain ? "Main Owner" : "Staff"}
                         </span>
+                        {!owner.isMain && (
+                          <div className="small muted" style={{ marginTop: 4 }}>
+                            {(owner.permissions?.length || 0)} izin aktif
+                          </div>
+                        )}
                       </td>
                       <td>
                         <StatusBadge status="Aktif" />
@@ -329,7 +530,7 @@ export function OwnerAccountsPage() {
                                   ? "Main Owner tidak dapat dihapus."
                                   : owner.isCurrent
                                     ? "Akun yang sedang login tidak bisa dihapus."
-                                    : "Hapus akun Owner"
+                                    : "Hapus akun Staff"
                               }
                             >
                               Hapus
@@ -346,8 +547,9 @@ export function OwnerAccountsPage() {
                           <strong>{owner.name || "-"}</strong>
                         </td>
                         <td>{owner.email}</td>
+                        <td>{owner.username || <span className="muted">-</span>}</td>
                         <td>
-                          <span className="badge badge-neutral">Owner</span>
+                          <span className="badge badge-neutral">Staff</span>
                         </td>
                         <td>
                           <span className="badge badge-warn">Nonaktif</span>
@@ -376,14 +578,14 @@ export function OwnerAccountsPage() {
           <p className="small muted" style={{ marginTop: 12 }}>
             Akun aktif: <strong>{slotsUsed}/{state.maxOwners}</strong> • Sisa kuota: <strong>{slotsLeft}</strong>.{" "}
             {isMain
-              ? "Sebagai Main Owner, Anda dapat menambah, mengedit, menonaktifkan, atau menghapus akun Owner lain."
-              : "Hubungi Main Owner jika diperlukan perubahan akun Owner."}
+              ? "Main Owner dapat menambah, mengedit, mereset kata sandi, menonaktifkan, atau menghapus akun Staff."
+              : "Hubungi Main Owner jika diperlukan perubahan akun."}
           </p>
         </Card>
 
         {isMain && (
           <div className="stack" style={{ gap: 16 }}>
-            <Card title="Tambah Akun Owner">
+            <Card title="Tambah Akun Staff">
               <form onSubmit={submitAdd}>
                 <div className="field">
                   <label htmlFor="new-owner-name">Nama Lengkap</label>
@@ -391,8 +593,8 @@ export function OwnerAccountsPage() {
                     id="new-owner-name"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Nama Owner"
-                    disabled={adding || slotsLeft <= 0}
+                    placeholder="Nama Staff"
+                    disabled={adding || capacityFull}
                   />
                 </div>
                 <div className="field">
@@ -402,21 +604,21 @@ export function OwnerAccountsPage() {
                     type="email"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
-                    placeholder="owner@sampaharu.com"
+                    placeholder="staff@sampaharu.com"
                     autoComplete="off"
-                    disabled={adding || slotsLeft <= 0}
+                    disabled={adding || capacityFull}
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="new-owner-username">Username (opsional)</label>
+                  <label htmlFor="new-owner-username">Username</label>
                   <input
                     id="new-owner-username"
                     value={newUsername}
-                    onChange={(e) => setNewUsername(e.target.value)}
-                    placeholder="owner"
+                    onChange={(e) => setNewUsername(e.target.value.toLowerCase())}
+                    placeholder="staff"
                     autoComplete="off"
                     autoCapitalize="none"
-                    disabled={adding || slotsLeft <= 0}
+                    disabled={adding || capacityFull}
                   />
                   <p className="small muted">Dipakai untuk login sebagai alternatif email.</p>
                 </div>
@@ -430,7 +632,7 @@ export function OwnerAccountsPage() {
                       onChange={(e) => setNewPassword(e.target.value)}
                       placeholder="Minimal 8 karakter"
                       autoComplete="new-password"
-                      disabled={adding || slotsLeft <= 0}
+                      disabled={adding || capacityFull}
                     />
                     <button
                       type="button"
@@ -441,12 +643,21 @@ export function OwnerAccountsPage() {
                     </button>
                   </div>
                 </div>
-                <button type="submit" className="btn btn-primary" disabled={adding || slotsLeft <= 0}>
-                  {adding ? "Menambahkan..." : "Tambah Owner"}
+                <div className="field">
+                  <label>Hak Akses Staff</label>
+                  <PermissionPicker
+                    value={newPermissions}
+                    onChange={setNewPermissions}
+                    disabled={adding || capacityFull}
+                  />
+                  <p className="small muted">Pengelolaan akun selalu khusus Main Owner.</p>
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={adding || capacityFull}>
+                  {adding ? "Menambahkan..." : "Tambah Staff"}
                 </button>
-                {slotsLeft <= 0 && (
+                {capacityFull && (
                   <p className="small muted" style={{ marginTop: 10 }}>
-                    Kuota 5 akun Owner aktif sudah penuh.
+                    Kapasitas 5 akun aktif sudah penuh.
                   </p>
                 )}
               </form>
@@ -464,26 +675,53 @@ export function OwnerAccountsPage() {
                     <input id="edit-email" type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
                   </div>
                   <div className="field">
-                    <label htmlFor="edit-username">Username (opsional)</label>
+                    <label htmlFor="edit-username">Username</label>
                     <input
                       id="edit-username"
                       value={editUsername}
-                      onChange={(e) => setEditUsername(e.target.value)}
+                      onChange={(e) => setEditUsername(e.target.value.toLowerCase())}
                       autoCapitalize="none"
                     />
                   </div>
-                  {!editing.isMain && (
-                    <div className="field">
-                      <label htmlFor="edit-status">Status Akun</label>
-                      <select
-                        id="edit-status"
-                        value={editStatus}
-                        onChange={(e) => setEditStatus(e.target.value === "disabled" ? "disabled" : "active")}
+                  <div className="field">
+                    <label htmlFor="edit-password">Reset Kata Sandi (opsional)</label>
+                    <div className="password-input-row">
+                      <input
+                        id="edit-password"
+                        type={showEditPassword ? "text" : "password"}
+                        value={editPassword}
+                        onChange={(e) => setEditPassword(e.target.value)}
+                        placeholder="Kosongkan jika tidak diubah"
+                        autoComplete="new-password"
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-small password-toggle-btn"
+                        onClick={() => setShowEditPassword((v) => !v)}
                       >
-                        <option value="active">Aktif</option>
-                        <option value="disabled">Nonaktif (cabut akses sementara)</option>
-                      </select>
+                        {showEditPassword ? "Sembunyikan" : "Tampil"}
+                      </button>
                     </div>
+                    <p className="small muted">Kata sandi tidak pernah ditampilkan. Mengosongkan kolom berarti tidak diubah.</p>
+                  </div>
+                  {!editing.isMain && (
+                    <>
+                      <div className="field">
+                        <label htmlFor="edit-status">Status Akun</label>
+                        <select
+                          id="edit-status"
+                          value={editStatus}
+                          onChange={(e) => setEditStatus(e.target.value === "disabled" ? "disabled" : "active")}
+                        >
+                          <option value="active">Aktif</option>
+                          <option value="disabled">Nonaktif (cabut akses sementara)</option>
+                        </select>
+                      </div>
+                      <div className="field">
+                        <label>Hak Akses Staff</label>
+                        <PermissionPicker value={editPermissions} onChange={setEditPermissions} disabled={savingEdit} />
+                      </div>
+                    </>
                   )}
                   <div className="row" style={{ gap: 8 }}>
                     <button type="submit" className="btn btn-primary" disabled={savingEdit}>
@@ -496,6 +734,114 @@ export function OwnerAccountsPage() {
                 </form>
               </Card>
             )}
+
+            <Card title="Undang Staff Baru">
+              <p className="small muted" style={{ marginBottom: 12 }}>
+                Buat kode undangan sekali pakai. Penerima membuka tautan undangan untuk membuat akunnya sendiri
+                tanpa membuka pendaftaran publik.
+              </p>
+              <form onSubmit={submitInvite}>
+                <div className="field">
+                  <label>Hak Akses untuk Undangan</label>
+                  <PermissionPicker
+                    value={invitePermissions}
+                    onChange={setInvitePermissions}
+                    disabled={creatingInvite || capacityFull}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="invite-hours">Berlaku (jam)</label>
+                  <input
+                    id="invite-hours"
+                    type="number"
+                    min={1}
+                    max={168}
+                    value={inviteHours}
+                    onChange={(e) => setInviteHours(Number(e.target.value) || 72)}
+                    disabled={creatingInvite || capacityFull}
+                  />
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={creatingInvite || capacityFull}>
+                  {creatingInvite ? "Membuat..." : "Buat Kode Undangan"}
+                </button>
+              </form>
+
+              {createdInvite && (
+                <div className="note" style={{ marginTop: 14 }}>
+                  <p className="small" style={{ marginBottom: 6 }}>
+                    <strong>Kode undangan (hanya tampil sekali):</strong>
+                  </p>
+                  <code className="invite-code">{createdInvite.code}</code>
+                  <p className="small muted" style={{ marginTop: 6 }}>
+                    Berlaku sampai {formatDateTime(createdInvite.expiresAt)}.
+                  </p>
+                  <div className="row" style={{ gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                    <button type="button" className="btn btn-small" onClick={() => void copyInvite()}>
+                      {copied ? "Tautan Tersalin" : "Salin Tautan Undangan"}
+                    </button>
+                    <span className="small muted">Bagikan hanya kepada Staff yang dipercaya.</span>
+                  </div>
+                </div>
+              )}
+
+              {invites.length > 0 && (
+                <div style={{ marginTop: 16 }}>
+                  <p className="small strong">Riwayat undangan</p>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Dibuat</th>
+                          <th>Kedaluwarsa</th>
+                          <th>Status</th>
+                          <th>Aksi</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {invites.slice(0, 8).map((invite) => (
+                          <tr key={invite.id}>
+                            <td className="small muted">{formatDateTime(invite.createdAt)}</td>
+                            <td className="small muted">{formatDateTime(invite.expiresAt)}</td>
+                            <td>
+                              <span
+                                className={`badge ${
+                                  invite.status === "active"
+                                    ? "badge-ok"
+                                    : invite.status === "used"
+                                      ? "badge-info"
+                                      : "badge-warn"
+                                }`}
+                              >
+                                {invite.status === "active"
+                                  ? "Aktif"
+                                  : invite.status === "used"
+                                    ? "Digunakan"
+                                    : invite.status === "revoked"
+                                      ? "Dibatalkan"
+                                      : "Kedaluwarsa"}
+                              </span>
+                            </td>
+                            <td>
+                              {invite.status === "active" ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-small btn-danger"
+                                  onClick={() => void handleRevokeInvite(invite)}
+                                >
+                                  Batalkan
+                                </button>
+                              ) : (
+                                <span className="small muted">-</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </Card>
           </div>
         )}
       </div>
@@ -555,7 +901,7 @@ export function OwnerAccountsPage() {
             <div className="modal-head">
               <div>
                 <span className="eyebrow">Konfirmasi Penghapusan</span>
-                <h3 id="delete-owner-title">Hapus Akun Owner?</h3>
+                <h3 id="delete-owner-title">Hapus Akun Staff?</h3>
               </div>
               <button
                 type="button"
@@ -567,8 +913,9 @@ export function OwnerAccountsPage() {
               </button>
             </div>
             <p className="small" style={{ lineHeight: 1.6 }}>
-              Anda akan menghapus akses Owner untuk <strong>{deletingTarget.name || deletingTarget.email}</strong> (
-              <code>{deletingTarget.email}</code>). Semua sesi login aktif milik akun ini akan langsung dicabut.
+              Anda akan menghapus akses untuk <strong>{deletingTarget.name || deletingTarget.email}</strong> (
+              <code>{deletingTarget.email}</code>). Semua sesi login aktif milik akun ini langsung dicabut.
+              Produk, transaksi, dan histori bisnis <strong>tidak dihapus</strong>.
             </p>
             <div className="modal-actions">
               <button type="button" className="btn" disabled={deleting} onClick={() => setDeletingTarget(null)}>

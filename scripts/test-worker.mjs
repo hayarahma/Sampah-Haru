@@ -89,7 +89,7 @@ db.exec(read("migrations/0001_initial_schema.sql"));
 db.exec(read("seed/tenant-sampaharu.sql"));
 db.exec(read("import/sampaharu-data.sql"));
 // Apply safe additive migrations (same as production would). Ignore duplicate-column errors for idempotency.
-for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql", "migrations/0005_owner_username.sql"]) {
+for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql", "migrations/0005_owner_username.sql", "migrations/0006_owner_staff_permissions.sql"]) {
   const sql = read(mig);
   for (const stmt of sql.split(/;\s*\n/).map(x=>x.trim()).filter(Boolean)) {
     try { db.exec(stmt); } catch (e) {
@@ -218,22 +218,38 @@ result = await call("/api/owner/login", {
 });
 check(result.status === 401, "02c login username + password salah ditolak");
 
-// Peran non-owner (staff) tidak boleh masuk portal Owner.
+// Peran staff boleh masuk portal Owner, tetapi hanya sesuai izin yang diberikan.
 const staffPassword = crypto.randomUUID();
 db.prepare(
-  `INSERT INTO users (id, email, password_hash, name, status, created_at)
-   VALUES (?, ?, ?, ?, 'active', ?)`,
-).run("user-staff", "staff-a@example.test", await hashPassword(staffPassword), "Staff A", now);
+  `INSERT INTO users (id, email, username, password_hash, name, status, created_at)
+   VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+).run("user-staff", "staff-a@example.test", "staff-a", await hashPassword(staffPassword), "Staff A", now);
 db.prepare(
-  `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at)
-   VALUES (?, ?, 'staff', 'active', ?)`,
+  `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, permissions)
+   VALUES (?, ?, 'staff', 'active', ?, '["reports"]')`,
 ).run("sampaharu", "user-staff", now);
 result = await call("/api/owner/login", {
   origin: originA,
   method: "POST",
   body: { identifier: "staff-a@example.test", password: staffPassword },
 });
-check(result.status === 401, "02d akun staff tidak bisa login ke portal Owner");
+check(result.status === 200 && result.data.role === "staff" && result.data.isMain === false, "02d akun staff bisa login dengan izin terbatas");
+let tokenStaff = result.data.token;
+result = await call("/api/owner/session", { origin: originA, token: tokenStaff });
+check(result.status === 200 && Array.isArray(result.data.permissions) && result.data.permissions.includes("reports"), "02d2 sesi staff memuat izin");
+result = await call("/api/owner/accounts", { origin: originA, token: tokenStaff });
+check(result.status === 403, "02d3 staff tidak bisa melihat/mengelola daftar akun");
+result = await call("/api/products", {
+  origin: originA, token: tokenStaff, method: "POST",
+  body: { name: "Produk Staff", price: 10000 },
+});
+check(result.status === 403, "02d4 staff tanpa izin produk ditolak backend");
+result = await call("/api/owner/reports?period=today", { origin: originA, token: tokenStaff });
+check(result.status === 200, "02d5 staff dengan izin laporan bisa mengakses laporan");
+result = await call("/api/owner/logout", { origin: originA, token: tokenStaff, method: "POST" });
+check(result.status === 200, "02d6 logout staff mencabut sesi");
+result = await call("/api/owner/session", { origin: originA, token: tokenStaff });
+check(result.status === 401, "02d7 sesi staff yang logout tidak valid");
 
 // Token demo lokal tidak pernah valid di server.
 result = await call("/api/owner/session", { origin: originA, token: "demo-owner-token" });
@@ -749,6 +765,184 @@ check(result.status === 200, "hapus akun username (cleanup) sukses");
 // tidak bisa hapus Main Owner
 result = await call(`/api/owner/accounts/${encodeURIComponent(ownerC1Id)}`, { origin: originC, token: tokenC1, method: "DELETE" });
 check(result.status === 400, "Main Owner tidak bisa dihapus");
+
+
+// --- Akun Staff (maks 5: 1 Main Owner + 4 Staff), izin, undangan, reset password ---
+db.prepare(
+  `INSERT INTO tenants (id, slug, name, custom_domain, status, plan, created_at, updated_at)
+   VALUES (?, ?, ?, NULL, 'active', 'starter', ?, 0)`,
+).run("tenante", "tenante", "Kopi E", now);
+db.prepare(
+  `INSERT INTO tenant_settings (tenant_id, brand_name, whatsapp_number, payment_mode, updated_at)
+   VALUES (?, ?, ?, 'dummy', 0)`,
+).run("tenante", "Kopi E", "081200000003");
+const originE = "https://tenante.sampaharu.test";
+
+result = await call("/api/owner/register-first", {
+  origin: originE, method: "POST",
+  body: { name: "Main E", email: "main@e.test", password: "PasswordMainE1!" },
+});
+check(result.status === 201 && result.data.isMain === true, "staff: Main Owner pertama dibuat");
+let tokenE1 = result.data.token;
+
+result = await call("/api/owner/login", {
+  origin: originE, method: "POST",
+  body: { identifier: "tidak-ada@e.test", password: "PasswordMainE1!" },
+});
+check(result.status === 404 && /belum terdaftar/i.test(result.data.error), "staff: email tidak terdaftar memberi pesan jelas");
+
+result = await call("/api/owner/accounts", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: {
+    name: "Staff Satu", email: "staff1@e.test", username: "staff1",
+    password: "PasswordStaff1!", permissions: ["transactions", "reports"],
+  },
+});
+check(result.status === 201 && result.data.activeCount === 2, "staff: Main Owner menambah Staff (2/5)");
+check(
+  result.data.owners.some((o) => o.username === "staff1" && o.role === "staff" && o.permissions.includes("reports")),
+  "staff: role dan izin tersimpan",
+);
+const staff1Id = result.data.owners.find((o) => o.username === "staff1").id;
+
+result = await call("/api/owner/login", {
+  origin: originE, method: "POST",
+  body: { identifier: "staff1", password: "PasswordStaff1!" },
+});
+check(result.status === 200 && result.data.role === "staff" && result.data.isMain === false, "staff: login via username berhasil");
+let tokenStaff1 = result.data.token;
+
+result = await call("/api/owner/accounts", { origin: originE, token: tokenStaff1 });
+check(result.status === 403, "staff: tidak bisa membuka menu akun");
+result = await call("/api/owner/accounts", {
+  origin: originE, token: tokenStaff1, method: "POST",
+  body: { name: "Hack", email: "hack@e.test", password: "PasswordHack1!" },
+});
+check(result.status === 403, "staff: tidak bisa membuat akun baru");
+result = await call("/api/products", {
+  origin: originE, token: tokenStaff1, method: "POST",
+  body: { name: "Produk Terlarang", price: 12000 },
+});
+check(result.status === 403, "staff: izin produk tidak diberikan -> ditolak backend");
+result = await call("/api/owner/reports?period=today", { origin: originE, token: tokenStaff1 });
+check(result.status === 200, "staff: izin laporan diberikan -> laporan bisa diakses");
+
+// Main Owner mereset password Staff tanpa menghapus akun.
+result = await call(`/api/owner/accounts/${encodeURIComponent(staff1Id)}`, {
+  origin: originE, token: tokenE1, method: "PATCH",
+  body: { name: "Staff Satu", email: "staff1@e.test", username: "staff1", password: "PasswordStaff1Baru!" },
+});
+check(result.status === 200, "staff: Main Owner bisa reset password Staff");
+result = await call("/api/owner/login", {
+  origin: originE, method: "POST",
+  body: { identifier: "staff1", password: "PasswordStaff1!" },
+});
+check(result.status === 401, "staff: password lama tidak berlaku setelah reset");
+result = await call("/api/owner/login", {
+  origin: originE, method: "POST",
+  body: { identifier: "staff1", password: "PasswordStaff1Baru!" },
+});
+check(result.status === 200, "staff: login dengan password hasil reset berhasil");
+tokenStaff1 = result.data.token;
+
+// Main Owner mengubah izin Staff; backend langsung menegakkan izin baru.
+result = await call(`/api/owner/accounts/${encodeURIComponent(staff1Id)}`, {
+  origin: originE, token: tokenE1, method: "PATCH",
+  body: { name: "Staff Satu", email: "staff1@e.test", username: "staff1", permissions: ["stock"] },
+});
+check(result.status === 200 && result.data.owners.find((o) => o.id === staff1Id).permissions.includes("stock"), "staff: izin Staff bisa diubah");
+result = await call("/api/owner/reports?period=today", { origin: originE, token: tokenStaff1 });
+check(result.status === 403, "staff: izin laporan yang dicabut langsung ditolak");
+
+// Undangan sekali pakai: hanya Main Owner yang bisa membuat.
+result = await call("/api/owner/invites", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: { permissions: ["stock", "recipes"], expiresInHours: 24 },
+});
+check(result.status === 201 && result.data.invite.code, "undangan: Main Owner membuat kode undangan");
+const inviteCode = result.data.invite.code;
+result = await call("/api/owner/invites", {
+  origin: originE, token: tokenStaff1, method: "POST",
+  body: { permissions: ["stock"] },
+});
+check(result.status === 403, "undangan: Staff tidak bisa membuat undangan");
+result = await call(`/api/owner/invite-info?code=${encodeURIComponent(inviteCode)}`, { origin: originE });
+check(result.status === 200 && result.data.valid === true && result.data.permissions.includes("stock"), "undangan: kode valid dan izin terbaca");
+result = await call("/api/owner/register-invite", {
+  origin: originE, method: "POST",
+  body: {
+    code: inviteCode, name: "Staff Undangan", email: "staff2@e.test",
+    username: "staff2", password: "PasswordStaff2!",
+  },
+});
+check(result.status === 201 && result.data.role === "staff" && result.data.isMain === false, "undangan: pendaftaran Staff lewat undangan berhasil");
+check((await call("/api/owner/accounts", { origin: originE, token: tokenE1 })).data.activeCount === 3, "undangan: total akun menjadi 3/5");
+result = await call("/api/owner/register-invite", {
+  origin: originE, method: "POST",
+  body: {
+    code: inviteCode, name: "Staff Ganda", email: "staff2b@e.test",
+    username: "staff2b", password: "PasswordStaff2B!",
+  },
+});
+check(result.status === 410, "undangan: kode tidak bisa dipakai dua kali");
+result = await call("/api/owner/register-invite", {
+  origin: originE, method: "POST",
+  body: {
+    code: "kode-palsu-tidak-valid", name: "Penyusup", email: "penyusup@e.test",
+    username: "penyusup", password: "PasswordPenyusup1!",
+  },
+});
+check(result.status === 410, "undangan: kode palsu ditolak");
+
+// Isi sampai 5 akun lalu pastikan akun keenam ditolak.
+result = await call("/api/owner/accounts", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: { name: "Staff Tiga", email: "staff3@e.test", username: "staff3", password: "PasswordStaff3!", permissions: ["stock"] },
+});
+check(result.status === 201, "staff: akun ke-4 ditambahkan");
+result = await call("/api/owner/accounts", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: { name: "Staff Empat", email: "staff4@e.test", username: "staff4", password: "PasswordStaff4!", permissions: ["stock"] },
+});
+check(result.status === 201, "staff: akun ke-5 ditambahkan");
+check((await call("/api/owner/accounts", { origin: originE, token: tokenE1 })).data.activeCount === 5, "staff: kapasitas tepat 5/5");
+result = await call("/api/owner/accounts", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: { name: "Staff Kelima", email: "staff5@e.test", username: "staff5", password: "PasswordStaff5!", permissions: ["stock"] },
+});
+check(result.status === 409, "staff: akun keenam ditolak (maks 5)");
+result = await call("/api/owner/invites", {
+  origin: originE, token: tokenE1, method: "POST",
+  body: { permissions: ["stock"] },
+});
+check(result.status === 409, "undangan: tidak bisa dibuat saat kapasitas penuh");
+
+// Nonaktifkan Staff: login ditolak, sesi dicabut, kuota kembali terbuka.
+result = await call(`/api/owner/accounts/${encodeURIComponent(staff1Id)}`, {
+  origin: originE, token: tokenE1, method: "PATCH",
+  body: { name: "Staff Satu", email: "staff1@e.test", username: "staff1", status: "disabled" },
+});
+check(result.status === 200 && result.data.activeCount === 4, "staff: akun dinonaktifkan");
+result = await call("/api/owner/session", { origin: originE, token: tokenStaff1 });
+check(result.status === 401, "staff: sesi akun nonaktif langsung dicabut");
+result = await call("/api/owner/login", {
+  origin: originE, method: "POST",
+  body: { identifier: "staff1", password: "PasswordStaff1Baru!" },
+});
+check(result.status === 403 && /dinonaktifkan/i.test(result.data.error), "staff: login akun nonaktif memberi pesan jelas");
+
+// Hapus Staff tidak menghapus data bisnis dan tidak bisa menghapus Main Owner.
+result = await call(`/api/owner/accounts/${encodeURIComponent(staff1Id)}`, {
+  origin: originE, token: tokenE1, method: "DELETE",
+});
+check(result.status === 200, "staff: akun Staff dihapus");
+const mainE = (await call("/api/owner/accounts", { origin: originE, token: tokenE1 })).data.owners.find((o) => o.isMain);
+result = await call(`/api/owner/accounts/${encodeURIComponent(mainE.id)}`, {
+  origin: originE, token: tokenE1, method: "DELETE",
+});
+check(result.status === 400, "staff: Main Owner tidak bisa dihapus");
+const membersE = db.prepare("SELECT COUNT(*) AS n FROM tenant_members WHERE tenant_id = 'tenante' AND status = 'active'").get().n;
+check(membersE === 4, "staff: jumlah akun aktif kembali 4 setelah penghapusan");
 
 
 // --- Autentikasi customer nyata (registrasi, sesi, order, logout) ---

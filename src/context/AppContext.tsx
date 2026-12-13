@@ -81,9 +81,11 @@ export type OwnerSessionInfo = {
   ok: boolean;
   id?: string;
   email: string;
+  username?: string;
   name?: string;
-  role?: "main_owner" | "owner";
+  role?: "main_owner" | "staff" | "owner";
   isMain?: boolean;
+  permissions?: string[];
 };
 
 export function isDemoOwnerMode() {
@@ -92,7 +94,15 @@ export function isDemoOwnerMode() {
 
 export async function getOwnerSession() {
   if (isDemoOwnerMode()) {
-    return { ok: true, id: "demo-owner", email: "owner.demo@sampaharu.local", name: "Owner Demo", role: "main_owner", isMain: true } as OwnerSessionInfo;
+    return {
+      ok: true,
+      id: "demo-owner",
+      email: "owner.demo@sampaharu.local",
+      name: "Owner Demo",
+      role: "main_owner",
+      isMain: true,
+      permissions: ["transactions", "products", "recipes", "stock", "analysis", "restock", "reports", "settings", "menu", "flexible"],
+    } as OwnerSessionInfo;
   }
   return api<OwnerSessionInfo>("/owner/session");
 }
@@ -212,6 +222,7 @@ export type OwnerAccount = {
   role: string;
   status?: string;
   isMain?: boolean;
+  permissions?: string[];
   createdAt: number;
   isCurrent: boolean;
 };
@@ -227,8 +238,27 @@ export type OwnerAccountsState = {
   inactiveOwners?: OwnerAccount[];
 };
 
+export type OwnerInvite = {
+  id: string;
+  permissions: string[];
+  expiresAt: number;
+  usedAt?: number | null;
+  revokedAt?: number | null;
+  createdAt: number;
+  status: "active" | "used" | "expired" | "revoked";
+};
+
 export async function loginOwner(identifier: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/login", {
+  const data = await api<{
+    token: string;
+    demo?: boolean;
+    email?: string;
+    username?: string;
+    name?: string;
+    role?: string;
+    isMain?: boolean;
+    permissions?: string[];
+  }>("/owner/login", {
     method: "POST",
     body: JSON.stringify({ identifier, password }),
   });
@@ -241,11 +271,43 @@ export async function getOwnerRegistrationStatus() {
     canRegister: boolean;
     publicRegistration?: boolean;
     adminManaged?: boolean;
+    inviteRequired?: boolean;
     maxOwners: number;
     activeCount?: number;
     slotsLeft?: number;
     hasOwner?: boolean;
   }>("/owner/registration-status");
+}
+
+export type OwnerInviteInfo = {
+  valid: boolean;
+  reason?: string;
+  tenantName?: string;
+  role?: string;
+  permissions?: string[];
+  expiresAt?: number | null;
+  activeCount?: number;
+  maxOwners?: number;
+  slotsLeft?: number;
+};
+
+export async function getOwnerInviteInfo(code: string) {
+  return api<OwnerInviteInfo>(`/owner/invite-info?code=${encodeURIComponent(code)}`);
+}
+
+export async function registerOwnerWithInvite(payload: {
+  code: string;
+  name: string;
+  email: string;
+  username: string;
+  password: string;
+}) {
+  const data = await api<{ token: string; demo?: boolean; email?: string; username?: string; name?: string; isMain?: boolean; permissions?: string[] }>("/owner/register-invite", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  setOwnerToken(data.token);
+  return data;
 }
 
 export async function registerOwner(name: string, email: string, password: string) {
@@ -266,14 +328,30 @@ export async function listOwnerAccounts() {
   return api<OwnerAccountsState>("/owner/accounts");
 }
 
-export async function addOwnerAccount(name: string, email: string, password: string, username?: string) {
+export async function addOwnerAccount(
+  name: string,
+  email: string,
+  password: string,
+  username?: string,
+  permissions?: string[],
+) {
   return api<OwnerAccountsState>("/owner/accounts", {
     method: "POST",
-    body: JSON.stringify({ name, email, password, username: username || "" }),
+    body: JSON.stringify({ name, email, password, username: username || "", permissions }),
   });
 }
 
-export async function updateOwnerAccount(id: string, payload: { name: string; email: string; username?: string; status?: "active" | "disabled" }) {
+export async function updateOwnerAccount(
+  id: string,
+  payload: {
+    name: string;
+    email: string;
+    username?: string;
+    status?: "active" | "disabled";
+    permissions?: string[];
+    password?: string;
+  },
+) {
   return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
@@ -282,6 +360,26 @@ export async function updateOwnerAccount(id: string, payload: { name: string; em
 
 export async function deleteOwnerAccount(id: string) {
   return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listOwnerInvites() {
+  return api<{ invites: OwnerInvite[]; maxOwners: number; activeCount: number }>("/owner/invites");
+}
+
+export async function createOwnerInvite(permissions: string[], expiresInHours = 72) {
+  return api<{
+    invite: OwnerInvite & { code: string };
+    message?: string;
+  }>("/owner/invites", {
+    method: "POST",
+    body: JSON.stringify({ permissions, expiresInHours }),
+  });
+}
+
+export async function revokeOwnerInvite(id: string) {
+  return api<{ ok: boolean }>(`/owner/invites/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
 }
