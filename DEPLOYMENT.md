@@ -90,7 +90,20 @@ Lokal:
 npx wrangler d1 migrations apply sampaharu-db --local --config wrangler.api.toml
 ```
 
-Remote:
+Remote — **wajib backup dan verifikasi dulu** (lihat di bawah):
+
+```bash
+# 1) Export D1 produksi ke file SQL
+npx wrangler d1 export sampaharu-db --remote --config wrangler.api.toml \
+  --output backup/sampaharu-$(date +%Y%m%d-%H%M%S).sql
+
+# 2) Pastikan file backup terbaca dan berisi data inti
+head -20 backup/sampaharu-*.sql
+grep -c "INSERT INTO" backup/sampaharu-*.sql
+grep "INSERT INTO \"\?orders" backup/sampaharu-*.sql | head -3
+```
+
+Jangan jalankan migration remote sebelum file backup ada, ukurannya wajar, dan berisi `INSERT` untuk tabel bisnis (orders, products, users, tenant_members). Migration `0002`–`0006` bersifat aditif (tanpa `DROP`/`DELETE` data bisnis), tetapi backup tetap wajib.
 
 ```bash
 npx wrangler d1 migrations apply sampaharu-db --remote --config wrangler.api.toml
