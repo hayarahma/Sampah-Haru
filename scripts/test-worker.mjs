@@ -1051,5 +1051,24 @@ check(result.status === 200 && result.data.order.paymentProofStatus === "rejecte
 result = await call(`/api/orders/${encodeURIComponent(qrisOrder2)}/payment-proof`, { origin: originA, method: "POST", body: { dataBase64: proof, contentType: "image/png", phone: "081288887777" } });
 check(result.status === 200 && result.data.order.paymentProofStatus === "pending", "Customer bisa upload ulang setelah ditolak");
 
+// --- CORS wildcard untuk preview deployment Pages ---
+env.CORS_ORIGIN = "https://sampaharu-web.pages.dev,https://*.sampaharu-web.pages.dev,https://sampaharu-web-6p2.pages.dev,https://*.sampaharu-web-6p2.pages.dev";
+env.PLATFORM_DOMAIN = "";
+result = await call("/api/health", { origin: "https://a1b2c3.sampaharu-web.pages.dev" });
+check(
+  result.status === 200 &&
+    result.headers.get("access-control-allow-origin") === "https://a1b2c3.sampaharu-web.pages.dev",
+  "CORS wildcard preview Pages diizinkan",
+);
+result = await call("/api/health", { origin: "https://522f237f.sampaharu-web-6p2.pages.dev" });
+check(
+  result.status === 200 &&
+    result.headers.get("access-control-allow-origin") === "https://522f237f.sampaharu-web-6p2.pages.dev",
+  "CORS latest Pages deployment diizinkan",
+);
+result = await call("/api/health", { origin: "https://evil.example.com" });
+check(!result.headers.get("access-control-allow-origin"), "CORS origin asing ditolak");
+
 console.log(`Pengujian selesai: ${passed.length} pemeriksaan lulus.`);
 console.log("Termasuk auth owner, isolasi tenant, order/bayar idempotent, stok resep, dan QRIS manual (upload bukti, verifikasi owner, tolak/upload ulang).");
+

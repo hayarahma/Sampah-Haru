@@ -1,31 +1,46 @@
+import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { getOwnerSession, hasOwnerSession, isDemoOwnerMode, logoutOwner, type OwnerSessionInfo, useApp } from "../context/AppContext";
 import { getDefaultPageContent } from "../data/sampleData";
 import { PageContentNotice } from "./PageContentNotice";
+import {
+  IconArrowLeft,
+  IconCoffee,
+  IconFileText,
+  IconGrid,
+  IconPackage,
+  IconReceipt,
+  IconSettings,
+  IconSliders,
+  IconStore,
+  IconTrendingUp,
+  IconTruck,
+  IconUsers,
+} from "./icons";
 
 type NavItem = {
   to: string;
   label: string;
-  icon: string;
+  icon: ReactNode;
   exact?: boolean;
   permission?: string;
   mainOnly?: boolean;
 };
 
 const navItems: NavItem[] = [
-  { to: "/owner", label: "Dashboard", icon: "▦", exact: true },
-  { to: "/owner/transactions", label: "Riwayat Transaksi", icon: "↔", permission: "transactions" },
-  { to: "/owner/products", label: "Manajemen Produk", icon: "◫", permission: "products" },
-  { to: "/owner/recipes", label: "Resep & Komposisi", icon: "❯", permission: "recipes" },
-  { to: "/owner/stock", label: "Stok Bahan Baku", icon: "▤", permission: "stock" },
-  { to: "/owner/analysis", label: "Analisis Persediaan", icon: "◔", permission: "analysis" },
-  { to: "/owner/purchase-orders", label: "Restock & Reseller", icon: "➜", permission: "restock" },
-  { to: "/owner/reports", label: "Laporan Penjualan", icon: "▥", permission: "reports" },
-  { to: "/owner/settings", label: "Pengaturan", icon: "⚙", permission: "settings" },
-  { to: "/owner/menu-customization", label: "Menu & Opsi", icon: "✦", permission: "menu" },
-  { to: "/owner/flexible-settings", label: "Pengaturan Fleksibel", icon: "◈", permission: "flexible" },
-  { to: "/owner/accounts", label: "Akun Owner", icon: "👤", mainOnly: true },
+  { to: "/owner", label: "Dashboard", icon: <IconGrid size={16} />, exact: true },
+  { to: "/owner/transactions", label: "Riwayat Transaksi", icon: <IconReceipt size={16} />, permission: "transactions" },
+  { to: "/owner/products", label: "Manajemen Produk", icon: <IconCoffee size={16} />, permission: "products" },
+  { to: "/owner/recipes", label: "Resep & Komposisi", icon: <IconFileText size={16} />, permission: "recipes" },
+  { to: "/owner/stock", label: "Stok Bahan Baku", icon: <IconPackage size={16} />, permission: "stock" },
+  { to: "/owner/analysis", label: "Analisis Persediaan", icon: <IconTrendingUp size={16} />, permission: "analysis" },
+  { to: "/owner/purchase-orders", label: "Restock & Reseller", icon: <IconTruck size={16} />, permission: "restock" },
+  { to: "/owner/reports", label: "Laporan Penjualan", icon: <IconStore size={16} />, permission: "reports" },
+  { to: "/owner/settings", label: "Pengaturan", icon: <IconSettings size={16} />, permission: "settings" },
+  { to: "/owner/menu-customization", label: "Menu & Opsi", icon: <IconSliders size={16} />, permission: "menu" },
+  { to: "/owner/flexible-settings", label: "Pengaturan Fleksibel", icon: <IconSliders size={16} />, permission: "flexible" },
+  { to: "/owner/accounts", label: "Akun Owner", icon: <IconUsers size={16} />, mainOnly: true },
 ];
 
 const routePermissions: Array<{ prefix: string; permission?: string; mainOnly?: boolean }> = [
@@ -187,7 +202,9 @@ export function OwnerLayout() {
                 to={item.to}
                 className={`sidebar-link ${active ? "active" : ""}`}
               >
-                <span className="sidebar-icon">{item.icon}</span>
+                <span className="sidebar-icon" aria-hidden="true">
+                  {item.icon}
+                </span>
                 {item.label}
               </Link>
             );
@@ -198,8 +215,9 @@ export function OwnerLayout() {
           <div>{sessionInfo ? (isMainOwner ? "Main Owner • Sampaharu" : "Staff • Sampaharu") : "Owner Portal"}</div>
           {demoMode && <div className="small muted" style={{ marginTop: 8 }}>Mode demo: data dummy lokal, tidak terhubung ke database produksi.</div>}
           <div style={{ marginTop: 10 }}>
-            <Link to="/" className="small">
-              ← Buka Customer Version
+            <Link to="/" className="small nav-icon-link">
+              <IconArrowLeft size={14} />
+              <span>Buka Customer Version</span>
             </Link>
           </div>
           <div style={{ marginTop: 6 }}>

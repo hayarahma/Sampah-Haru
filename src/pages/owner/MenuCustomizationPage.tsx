@@ -7,12 +7,12 @@ import { formatRupiah } from "../../data/sampleData";
 type OptionGroup = { title: string; items: string[] };
 
 const initialGroups: OptionGroup[] = [
-  { title: "Suhu Penyajian", items: ["Dingin (Es)", "Hot (Hangat)"] },
+  { title: "Suhu Penyajian", items: ["Iced"] },
   {
     title: "Tingkat Kemanisan",
     items: ["Normal (100%)", "Less Sugar (50%)", "No Sugar (0%)"],
   },
-  { title: "Add-on Berbayar", items: ["Extra Espresso Shot", "Ganti Susu Oat"] },
+  { title: "Add-on Berbayar", items: ["Extra Espresso Shot"] },
 ];
 
 export function MenuCustomizationPage() {

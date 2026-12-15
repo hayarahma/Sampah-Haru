@@ -1,7 +1,15 @@
 import { Link } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
 import { formatRupiah } from "../../data/sampleData";
-import { DripEdge } from "../../components/DripEdge";
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconBag,
+  IconBottle,
+  IconMinus,
+  IconPlus,
+  IconTrash,
+} from "../../components/icons";
 
 export function CartPage() {
   const { cart, cartTotal, updateQty, removeLine, getProduct } = useApp();
@@ -9,22 +17,28 @@ export function CartPage() {
   return (
     <div className="checkout-page">
       <div className="checkout-top">
-        <DripEdge className="checkout-drip" />
         <div className="container checkout-navbar">
           <Link to="/#menu" className="checkout-back">
-            ← Kembali ke Menu
+            <IconArrowLeft size={16} />
+            <span>Kembali ke Menu</span>
           </Link>
           <div className="checkout-brand">
-            <strong>Sampaharu Coffee</strong>
+            <strong>SAMPAHARU COFFEE</strong>
             <span>ONLINE ORDERING & QUICK CHECKOUT</span>
           </div>
-          <span className="store-status">● Outlet Buka (Siap Pesan)</span>
+          <span className="store-status">
+            <span className="status-dot" aria-hidden="true" />
+            DELIVERY ONLY
+          </span>
         </div>
       </div>
 
       <div className="container checkout-body">
         <div className="cart-title-row">
-          <h1>Keranjang Pesanan</h1>
+          <div>
+            <span className="eyebrow">PESANAN SAYA</span>
+            <h1>KERANJANG PESANAN</h1>
+          </div>
           <Link to="/#menu" className="btn btn-small">
             Lanjut Belanja
           </Link>
@@ -35,12 +49,13 @@ export function CartPage() {
             {cart.length === 0 ? (
               <div className="checkout-card empty-cart">
                 <span className="empty-icon" aria-hidden="true">
-                  🛍
+                  <IconBag size={28} />
                 </span>
                 <strong>Keranjang masih kosong</strong>
-                <p>Pilih produk dari menu lalu tambahkan ke keranjang.</p>
+                <p>Pilih produk favoritmu dari menu lalu tambahkan ke keranjang.</p>
                 <Link to="/#menu" className="btn btn-primary">
-                  Lihat Menu
+                  <span>Lihat Menu</span>
+                  <IconArrowRight size={15} />
                 </Link>
               </div>
             ) : (
@@ -51,15 +66,21 @@ export function CartPage() {
                   <div className="cart-item-card" key={`${line.productId}-${line.options}`}>
                     <div className="cart-thumb">
                       {product.image ? (
-                        <img className="cart-thumb-image" src={product.image} alt={product.name} />
+                        <img className="cart-thumb-image bottle-cutout" src={product.image} alt={product.name} />
                       ) : (
-                        product.visual
+                        <IconBottle size={26} />
                       )}
                     </div>
                     <div className="cart-item-info">
                       <strong>{product.name}</strong>
-                      <p>{line.options}</p>
-                      <span>{formatRupiah(product.price)}</span>
+                      <div className="option-chips">
+                        {line.options.split(" • ").map((opt) => (
+                          <span className="option-chip" key={opt}>
+                            {opt}
+                          </span>
+                        ))}
+                      </div>
+                      <span className="cart-unit-price">{formatRupiah(product.price)} / botol</span>
                     </div>
                     <div className="cart-item-controls">
                       <div className="qty-stepper">
@@ -68,7 +89,7 @@ export function CartPage() {
                           aria-label="Kurangi jumlah"
                           onClick={() => updateQty(line.productId, line.options, line.qty - 1)}
                         >
-                          −
+                          <IconMinus size={14} />
                         </button>
                         <strong className="mono">{line.qty}</strong>
                         <button
@@ -76,16 +97,20 @@ export function CartPage() {
                           aria-label="Tambah jumlah"
                           onClick={() => updateQty(line.productId, line.options, line.qty + 1)}
                         >
-                          +
+                          <IconPlus size={14} />
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        className="link-danger"
-                        onClick={() => removeLine(line.productId, line.options)}
-                      >
-                        Hapus
-                      </button>
+                      <div className="cart-line-subtotal">
+                        <strong>{formatRupiah(product.price * line.qty)}</strong>
+                        <button
+                          type="button"
+                          className="link-danger icon-inline-btn"
+                          onClick={() => removeLine(line.productId, line.options)}
+                        >
+                          <IconTrash size={14} />
+                          <span>Hapus</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
                 );
@@ -94,9 +119,9 @@ export function CartPage() {
           </div>
 
           <aside className="cart-summary-column">
-            <div className="checkout-card">
+            <div className="checkout-card summary-editorial-card">
               <div className="summary-title-row">
-                <h2>Ringkasan Pesanan</h2>
+                <h2>RINGKASAN PESANAN</h2>
                 <span className="items-badge">{cart.length} Item</span>
               </div>
               <div className="summary-list">
@@ -118,14 +143,14 @@ export function CartPage() {
                 </div>
               </div>
               <Link to="/pesanan" className="btn btn-primary btn-block">
-                Lanjut ke Checkout
+                <span>Lanjut ke Checkout</span>
+                <IconArrowRight size={15} />
               </Link>
               <Link to="/#menu" className="btn btn-outline-card btn-block">
                 Lanjut Belanja
               </Link>
               <p className="cart-note">
-                Keranjang ini milik browser Anda dan kosong saat pertama dibuka. Belum ada
-                pembayaran sampai Anda melanjutkan ke laman pemesanan.
+                Keranjang ini tersimpan di browser Anda. Pembayaran dikonfirmasi pada tahap berikutnya.
               </p>
             </div>
           </aside>

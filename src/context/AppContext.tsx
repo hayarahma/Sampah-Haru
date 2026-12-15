@@ -29,7 +29,19 @@ import {
 import { DEFAULT_WHATSAPP_NUMBER } from "../lib/whatsapp";
 import { demoBootstrap } from "../data/demoOwnerData";
 
-const API_URL = (import.meta.env.VITE_API_URL || "http://localhost:4000/api").replace(/\/$/, "");
+function resolveApiUrl() {
+  const configured = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
+  if (configured) {
+    const markdown = configured.match(/^\[([^\]]+)\]\([^)]+\)$/);
+    return markdown ? markdown[1] : configured;
+  }
+  if (typeof window !== "undefined") {
+    const host = window.location.hostname;
+    if (host === "localhost" || host === "127.0.0.1") return "http://localhost:4000/api";
+  }
+  return "https://sampaharu-api.hayarahma513.workers.dev/api";
+}
+const API_URL = resolveApiUrl();
 export const apiBase = API_URL;
 
 const OWNER_TOKEN_KEY = "sampaharu.owner-token.v1";
@@ -481,6 +493,8 @@ type Bootstrap = {
   settings?: { whatsappNumber?: string; paymentMode?: string };
 };
 
+export type BootstrapStatus = "loading" | "ready" | "error";
+
 type AppContextValue = {
   cart: CartLine[];
   directItem: CartLine | null;
@@ -498,6 +512,7 @@ type AppContextValue = {
   cartCount: number;
   cartTotal: number;
   apiOnline: boolean;
+  bootstrapStatus: BootstrapStatus;
   whatsappNumber: string;
   paymentMode: string;
   refresh: () => Promise<void>;
@@ -574,6 +589,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     loadLocal<Record<string, number>>("sampaharu.status-seen.v1", {}),
   );
   const [apiOnline, setApiOnline] = useState(false);
+  const [bootstrapStatus, setBootstrapStatus] = useState<BootstrapStatus>("loading");
   const [whatsappNumber, setWhatsappNumber] = useState(DEFAULT_WHATSAPP_NUMBER);
   const [paymentMode, setPaymentMode] = useState("dummy");
 
@@ -601,38 +617,59 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (isDemoOwnerMode()) {
       applyBootstrap(demoBootstrap as unknown as Bootstrap);
       setApiOnline(false);
+      setBootstrapStatus("ready");
       return;
     }
+    if (!apiOnline) setBootstrapStatus("loading");
     try {
       const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
       const data = await api<Bootstrap>(path);
       applyBootstrap(data);
       setApiOnline(true);
+      setBootstrapStatus("ready");
     } catch (error) {
       console.error("Gagal memuat data dari API:", error);
       setApiOnline(false);
+      setBootstrapStatus((current) => (current === "ready" ? "ready" : "error"));
     }
-  }, [applyBootstrap]);
+  }, [apiOnline, applyBootstrap]);
 
   useEffect(() => {
     let active = true;
-    if (isDemoOwnerMode()) {
-      applyBootstrap(demoBootstrap as unknown as Bootstrap);
-      setApiOnline(false);
-      return () => { active = false; };
-    }
-    const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
-    api<Bootstrap>(path)
-      .then((data) => {
+    let attempt = 0;
+    let retryTimer: number | undefined;
+
+    const loadBootstrap = async () => {
+      if (isDemoOwnerMode()) {
+        applyBootstrap(demoBootstrap as unknown as Bootstrap);
+        setApiOnline(false);
+        setBootstrapStatus("ready");
+        return;
+      }
+      const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
+      try {
+        const data = await api<Bootstrap>(path);
         if (!active) return;
         applyBootstrap(data);
         setApiOnline(true);
-      })
-      .catch(() => {
-        if (active) setApiOnline(false);
-      });
+        setBootstrapStatus("ready");
+      } catch (error) {
+        if (!active) return;
+        setApiOnline(false);
+        if (attempt < 2) {
+          attempt += 1;
+          retryTimer = window.setTimeout(() => void loadBootstrap(), attempt * 1500);
+          return;
+        }
+        console.error("Gagal memuat data awal dari API:", error);
+        setBootstrapStatus("error");
+      }
+    };
+
+    void loadBootstrap();
     return () => {
       active = false;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
     };
   }, [applyBootstrap]);
 
@@ -1148,6 +1185,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cartCount,
       cartTotal,
       apiOnline,
+      bootstrapStatus,
       whatsappNumber,
       paymentMode,
       refresh,
@@ -1192,6 +1230,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       cartCount,
       cartTotal,
       apiOnline,
+      bootstrapStatus,
       whatsappNumber,
       paymentMode,
       refresh,
