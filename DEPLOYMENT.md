@@ -209,9 +209,52 @@ Tanpa tindakan akun Cloudflare ini, link final belum bisa memakai domain sendiri
 - Gambar lama Sampaharu tetap memakai path `/images/products/...` dari Pages.
 - Gambar baru disimpan di R2 dengan kunci `tenants/<tenant_id>/products/...`.
 - Pembayaran masih dummy. Webhook belum terhubung ke gateway sungguhan.
-- Belum ada commit atau push.
+- Commit lokal tersedia (`59a34b2`, `3bf263a`, `c925734`); push ke `origin/main` masih menunggu persetujuan karena dapat memicu build/deploy Pages otomatis.
 
-## 7. Checklist go-live
+## 7. Akses Cloudflare dan otorisasi pemilik
+
+Resource produksi berada di akun **Hayarahma** (`d3635affa6df29fda34949fb93c11812`). Login Wrangler lokal saat ini menggunakan OAuth Keisya; `wrangler whoami` menampilkan kedua akun, tetapi percobaan `wrangler d1 export --remote` ke akun Hayarahma gagal dengan **Authentication error [10000]** — izin D1 belum diberikan. Jangan menganggap akun Keisya otomatis memiliki akses.
+
+Cara mendapatkan otorisasi tanpa membagikan password:
+
+1. Pemilik akun Hayarahma membuat **API Token** di *Cloudflare Dashboard → My Profile → API Tokens* dengan izin:
+   - `D1:Edit` (atau `D1:Read` untuk backup),
+   - `Workers Scripts:Edit`,
+   - `Pages:Edit`,
+   - `Account:Read`, `Zone:Read` bila memakai domain sendiri.
+   Token sebaiknya dibatasi hanya untuk akun Hayarahma dan resources `sampaharu-db`, `sampaharu-api`, `sampaharu-web`.
+2. Pemilik menyerahkan token melalui kanal rahasia (mis. 1Password) dan developer mengekspornya sebagai variabel lingkungan `CLOUDFLARE_API_TOKEN` — **jangan** menulisnya ke `.env`, `wrangler.toml`, atau chat.
+3. Alternatif: pemilik akun menjalankan sendiri perintah deployment di bawah setelah backup terverifikasi.
+4. Jika organisasi memakai **super admin**, minta admin menambahkan membership/role yang diperlukan untuk akun Keisya, lalu `wrangler login` ulang.
+
+Prosedur yang bisa dijalankan pemilik akun sendiri (urutan sudah aman):
+
+```bash
+# 0) Pastikan akun yang dipakai benar-benar Hayarahma
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npx wrangler whoami
+
+# 1) Backup D1 produksi dan verifikasi isinya (WAJIB sebelum migrasi)
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler d1 export sampaharu-db --remote --config wrangler.api.toml \
+  --output backup/sampaharu-prod-$(date +%Y%m%d-%H%M%S).sql -y
+head -20 backup/sampaharu-prod-*.sql
+grep -c "INSERT INTO" backup/sampaharu-prod-*.sql
+
+# 2) Migrasi 0005/0006 ke production
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler d1 migrations apply sampaharu-db --remote --config wrangler.api.toml
+
+# 3) Secret (nilai tidak pernah ditampilkan)
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler secret put OWNER_SESSION_SECRET --config wrangler.api.toml
+
+# 4) Deploy Worker, lalu build + deploy Pages dengan VITE_API_URL produksi
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run worker:deploy
+VITE_API_URL=https://sampaharu-api.hayarahma513.workers.dev/api npm run build
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run pages:deploy
+```
+
+## 8. Checklist go-live
 
 - [ ] `database_id` asli terisi di `wrangler.api.toml`.
 - [ ] D1, R2, dan secret sudah dibuat di Cloudflare.
