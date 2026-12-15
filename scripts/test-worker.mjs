@@ -246,6 +246,24 @@ result = await call("/api/products", {
 check(result.status === 403, "02d4 staff tanpa izin produk ditolak backend");
 result = await call("/api/owner/reports?period=today", { origin: originA, token: tokenStaff });
 check(result.status === 200, "02d5 staff dengan izin laporan bisa mengakses laporan");
+result = await call("/api/owner/bootstrap", { origin: originA, token: tokenStaff });
+check(
+  result.status === 200 &&
+    Array.isArray(result.data.products) &&
+    result.data.orders.length === 0 &&
+    result.data.transactions.length === 0 &&
+    result.data.ingredients.length === 0 &&
+    result.data.recipes.length === 0 &&
+    result.data.stockMovements.length === 0 &&
+    result.data.purchaseOrders.length === 0 &&
+    result.data.resellerShipments.length === 0,
+  "02d8 bootstrap staff tanpa izin bisnis tidak membocorkan data owner",
+);
+result = await call("/api/assets", {
+  origin: originA, token: tokenStaff, method: "POST",
+  body: { key: "private/staff.png", base64: "aGVsbG8=", contentType: "image/png" },
+});
+check(result.status === 403, "02d9 staff tanpa izin produk/menu/pengaturan tidak bisa upload aset");
 result = await call("/api/owner/logout", { origin: originA, token: tokenStaff, method: "POST" });
 check(result.status === 200, "02d6 logout staff mencabut sesi");
 result = await call("/api/owner/session", { origin: originA, token: tokenStaff });

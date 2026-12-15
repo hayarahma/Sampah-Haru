@@ -1,20 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Card, PageHeader, StatusBadge } from "../../components/ui";
-import { apiBase } from "../../context/AppContext";
+import { api, apiBase } from "../../context/AppContext";
 
 type PaymentSettings = { qrisEnabled: boolean; qrisMerchantName: string; qrisInstructions: string; qrisImageUrl: string; paymentMode?: string };
-
-async function ownerFetch(path: string, init?: RequestInit) {
-  const token = localStorage.getItem("sampaharu.owner-token.v1");
-  const headers = new Headers(init?.headers);
-  if (!headers.has("Content-Type") && !(init?.body instanceof FormData)) headers.set("Content-Type", "application/json");
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(`${apiBase}${path}`, { ...init, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((data as {error?:string}).error || `HTTP ${res.status}`);
-  return data as any;
-}
+type PaymentSettingsResponse = { paymentSettings: PaymentSettings };
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -48,7 +38,9 @@ export function SettingsPage() {
       });
       return;
     }
-    ownerFetch("/payment-settings").then(d => setSettings(d.paymentSettings)).catch(()=>{});
+    api<PaymentSettingsResponse>("/payment-settings")
+      .then((data) => setSettings(data.paymentSettings))
+      .catch(() => {});
   }, [isDemo]);
 
   const onFile = (f: File | null) => {
@@ -73,7 +65,7 @@ export function SettingsPage() {
         body.qrisImageBase64 = await fileToBase64(file);
         body.qrisImageContentType = file.type;
       }
-      const data = await ownerFetch("/owner/payment-settings", { method: "PUT", body: JSON.stringify(body) });
+      const data = await api<PaymentSettingsResponse>("/owner/payment-settings", { method: "PUT", body: JSON.stringify(body) });
       setSettings(data.paymentSettings);
       setFile(null); if (preview) URL.revokeObjectURL(preview); setPreview("");
       setMessage("Pengaturan QRIS tersimpan.");
@@ -87,7 +79,7 @@ export function SettingsPage() {
     if (!window.confirm("Hapus gambar QRIS?")) return;
     setSaving(true); setError(""); setMessage("");
     try {
-      const data = await ownerFetch("/owner/payment-settings", { method: "PUT", body: JSON.stringify({ ...settings, removeQrisImage: true }) });
+      const data = await api<PaymentSettingsResponse>("/owner/payment-settings", { method: "PUT", body: JSON.stringify({ ...settings, removeQrisImage: true }) });
       setSettings(data.paymentSettings);
       setMessage("Gambar QRIS dihapus.");
     } catch (err) { setError(err instanceof Error ? err.message : "Gagal."); }

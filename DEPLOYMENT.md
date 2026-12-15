@@ -17,7 +17,7 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 ## 1. Pemeriksaan lokal yang sudah dilakukan
 
 - `npm run build` — build frontend tanpa mengubah UI/UX.
-- `npm run worker:test` — 159 pemeriksaan terhadap Worker API:
+- `npm run worker:test` — 161 pemeriksaan terhadap Worker API:
   - 21 endpoint lama;
   - checkout, pembayaran dummy, potong stok otomatis, resep;
   - CRUD produk, stok, PO, reseller, halaman, dan pengaturan;
@@ -203,7 +203,7 @@ Tanpa tindakan akun Cloudflare ini, link final belum bisa memakai domain sendiri
 - Token Owner berlaku 12 jam, memiliki `jti` yang sama dengan `owner_sessions.id`, dan dapat dicabut.
 - Setiap permintaan sesi memeriksa tanda tangan, masa berlaku, status sesi, tenant, user, dan keanggotaan.
 - Maksimal 5 akun aktif per tenant ditegakkan oleh guard SQL dan trigger D1; Main Owner tidak dapat dihapus dan hanya boleh ada satu.
-- Izin Staff (transaksi, produk, resep, stok, analisis, restock, laporan, pengaturan, menu, fleksibel) divalidasi di backend.
+- Izin Staff (transaksi, produk, resep, stok, analisis, restock, laporan, pengaturan, menu, fleksibel) divalidasi di backend, termasuk data yang dikembalikan `/api/owner/bootstrap` dan akses unggah aset.
 - Undangan Staff disimpan sebagai hash SHA-256, sekali pakai, dan memiliki masa berlaku.
 - Semua query bisnis memakai `tenant_id`.
 - Gambar lama Sampaharu tetap memakai path `/images/products/...` dari Pages.

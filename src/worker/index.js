@@ -114,6 +114,8 @@ function requiredPermission(method, path) {
   if (/^\/api\/reseller-shipments\/[^/]+$/.test(path) && method === "PATCH") return "restock";
   if (path === "/api/page-contents" && method === "POST") return "menu";
   if (path === "/api/flex-settings" && method === "PUT") return "flexible";
+  // Upload aset dipakai produk, menu, dan pengaturan pembayaran.
+  if (path === "/api/assets" && method === "POST") return ["products", "menu", "settings"];
   if (path === "/api/owner/payment-settings" && method === "PUT") return "settings";
   if (/^\/api\/owner\/orders\/[^/]+\/payment-proof$/.test(path) && method === "GET") return "transactions";
   if (/^\/api\/owner\/orders\/[^/]+\/verify-payment$/.test(path) && method === "POST") return "transactions";
@@ -123,7 +125,9 @@ function requiredPermission(method, path) {
 
 function permissionError(auth, method, path, cors) {
   const permission = requiredPermission(method, path);
-  if (!permission || hasPermission(auth, permission)) return null;
+  if (!permission) return null;
+  const required = Array.isArray(permission) ? permission : [permission];
+  if (required.some((key) => hasPermission(auth, key))) return null;
   return json(
     { error: "Akun Anda tidak memiliki hak akses untuk fitur ini. Hubungi Main Owner." },
     403,
@@ -865,6 +869,9 @@ export default {
             } else {
               membershipResult = { changes: 0 };
             }
+          } else if (/MAX_ACCOUNTS_REACHED/i.test(String(err?.message || err))) {
+            // Trigger D1 menolak akun ke-6 saat ada pendaftaran bersamaan.
+            membershipResult = { changes: 0 };
           } else {
             throw err;
           }
@@ -1030,31 +1037,37 @@ export default {
             throw err;
           }
         }
-        let inserted;
-        if (existingMember) {
-          inserted = await d1Run(
-            db,
-            `UPDATE tenant_members
-             SET role = 'staff', status = 'active', created_at = ?, is_main = 0, permissions = ?
-             WHERE tenant_id = ? AND user_id = ? AND status != 'active'
-               AND (
+        let inserted = { changes: 0 };
+        try {
+          if (existingMember) {
+            inserted = await d1Run(
+              db,
+              `UPDATE tenant_members
+               SET role = 'staff', status = 'active', created_at = ?, is_main = 0, permissions = ?
+               WHERE tenant_id = ? AND user_id = ? AND status != 'active'
+                 AND (
+                   SELECT COUNT(*) FROM tenant_members tm_cnt
+                   JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
+                   WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
+                 ) < 5`,
+              now, JSON.stringify(permissions), tenantId, userId, tenantId,
+            );
+          } else {
+            inserted = await d1Run(db,
+              `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main, permissions)
+               SELECT ?, ?, 'staff', 'active', ?, 0, ?
+               WHERE (
                  SELECT COUNT(*) FROM tenant_members tm_cnt
                  JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
                  WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
-               ) < 5`,
-            now, JSON.stringify(permissions), tenantId, userId, tenantId,
-          );
-        } else {
-          inserted = await d1Run(db,
-            `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main, permissions)
-             SELECT ?, ?, 'staff', 'active', ?, 0, ?
-             WHERE (
-               SELECT COUNT(*) FROM tenant_members tm_cnt
-               JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
-               WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
-             ) < 5
-               AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active')`,
-            tenantId, userId, now, JSON.stringify(permissions), tenantId, tenantId, userId);
+               ) < 5
+                 AND NOT EXISTS (SELECT 1 FROM tenant_members WHERE tenant_id = ? AND user_id = ? AND status = 'active')`,
+              tenantId, userId, now, JSON.stringify(permissions), tenantId, tenantId, userId);
+          }
+        } catch (err) {
+          // Dua request bersamaan: trigger D1 memblokir akun ke-6.
+          if (/MAX_ACCOUNTS_REACHED/i.test(String(err?.message || err))) inserted = { changes: 0 };
+          else throw err;
         }
         if (!inserted.changes) {
           if (!existingUser) {
@@ -1114,18 +1127,25 @@ export default {
         }
 
         if (nextStatus === "active" && target.status !== "active") {
-          const reactivated = await d1Run(
-            db,
-            `UPDATE tenant_members
-             SET status = 'active'
-             WHERE tenant_id = ? AND user_id = ? AND status != 'active'
-               AND (
-                 SELECT COUNT(*) FROM tenant_members tm_cnt
-                 JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
-                 WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
-               ) < 5`,
-            tenantId, targetUserId, tenantId,
-          );
+          let reactivated = { changes: 0 };
+          try {
+            reactivated = await d1Run(
+              db,
+              `UPDATE tenant_members
+               SET status = 'active'
+               WHERE tenant_id = ? AND user_id = ? AND status != 'active'
+                 AND (
+                   SELECT COUNT(*) FROM tenant_members tm_cnt
+                   JOIN users u_cnt ON u_cnt.id = tm_cnt.user_id
+                   WHERE tm_cnt.tenant_id = ? AND tm_cnt.status = 'active' AND u_cnt.status = 'active'
+                 ) < 5`,
+              tenantId, targetUserId, tenantId,
+            );
+          } catch (err) {
+            // Trigger D1 melindungi batas 5 jika ada request bersamaan.
+            if (/MAX_ACCOUNTS_REACHED/i.test(String(err?.message || err))) reactivated = { changes: 0 };
+            else throw err;
+          }
           if (!reactivated.changes) {
             return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif)." }, 409, cors);
           }
@@ -1494,7 +1514,10 @@ export default {
         const denied = permissionError(auth, method, path, cors);
         if (denied) return denied;
         return json(
-          await buildBootstrap(env, context, { includeOwnerData: true }),
+          await buildBootstrap(env, context, {
+            includeOwnerData: true,
+            permissions: auth.permissions,
+          }),
           200,
           cors,
         );

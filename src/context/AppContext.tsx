@@ -196,10 +196,15 @@ export async function fetchOwnerPaymentProofBlob(orderId: string) {
 }
 
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const demo = isDemoOwnerMode();
+  if (demo && init?.method && init.method.toUpperCase() !== "GET") {
+    throw new Error("Mode demo: aksi dinonaktifkan.");
+  }
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  if (ownerToken && !headers.has("Authorization")) {
+  // Token produksi tidak pernah dipakai dari halaman demo.
+  if (ownerToken && !demo && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${ownerToken}`);
   }
 

@@ -41,6 +41,7 @@ const routePermissions: Array<{ prefix: string; permission?: string; mainOnly?: 
   { prefix: "/owner/settings", permission: "settings" },
   { prefix: "/owner/menu-customization", permission: "menu" },
   { prefix: "/owner/flexible-settings", permission: "flexible" },
+  { prefix: "/owner/states", mainOnly: true },
   { prefix: "/owner/accounts", mainOnly: true },
 ];
 
@@ -242,9 +243,11 @@ export function OwnerLayout() {
                 Lihat Transaksi
               </Link>
             )}
-            <Link to={resolveTo("/owner/states")} className="btn btn-small">
-              States
-            </Link>
+            {isMainOwner && (
+              <Link to={resolveTo("/owner/states")} className="btn btn-small">
+                States
+              </Link>
+            )}
           </div>
         </header>
         <main className="owner-content">
