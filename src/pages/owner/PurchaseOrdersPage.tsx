@@ -114,7 +114,7 @@ export function PurchaseOrdersPage() {
 
       {message && (
         <div className="note note-success transaction-alert">
-          <span>✅ {message}</span>
+          <span>{message}</span>
           <button type="button" onClick={() => setMessage("")}>
             Tutup
           </button>

@@ -3,10 +3,23 @@ import { Link, useNavigate } from "react-router-dom";
 import { useApp } from "../../context/AppContext";
 import { formatRupiah } from "../../data/sampleData";
 import { buildOrderMessage, whatsappUrl } from "../../lib/whatsapp";
-import { DripEdge } from "../../components/DripEdge";
+import {
+  IconArrowLeft,
+  IconArrowRight,
+  IconBag,
+  IconBottle,
+  IconCheckCircle,
+  IconMinus,
+  IconPlus,
+  IconShield,
+  IconTrash,
+  IconWhatsapp,
+} from "../../components/icons";
 
-const paymentMethods = ["QRIS Manual (Upload Bukti)", "Tunai di Outlet"];
-const pickupOptions = ["Ambil di Kafe", "Pesan Antar"];
+const paymentMethods = ["QRIS Manual (Upload Bukti)"];
+const pickup = "Pesan Antar";
+
+const shortPrice = (value: number) => `${Math.round(value / 1000)}k`;
 
 export function OrderPage() {
   const navigate = useNavigate();
@@ -18,13 +31,11 @@ export function OrderPage() {
     clearDirectOrder,
     getProduct,
     placeOrder,
-    payOrder,
     whatsappNumber,
   } = useApp();
 
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
-  const [pickup, setPickup] = useState(pickupOptions[0]);
   const [payment, setPayment] = useState(paymentMethods[0]);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
@@ -78,10 +89,6 @@ export function OrderPage() {
         note.trim(),
         pickup,
       );
-      // QRIS manual: jangan auto-lunas. Customer unggah bukti di halaman status, owner verifikasi.
-      if (payment.toLowerCase().includes("tunai")) {
-        // Tunai: tetap menunggu pembayaran di kasir (tidak auto-lunas)
-      }
       navigate(`/status?order=${encodeURIComponent(order.id)}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Pesanan gagal dibuat.");
@@ -93,22 +100,30 @@ export function OrderPage() {
   return (
     <div className="checkout-page">
       <div className="checkout-top">
-        <DripEdge className="checkout-drip" />
         <div className="container checkout-navbar">
           <Link to="/#menu" className="checkout-back">
-            ← Kembali ke Menu
+            <IconArrowLeft size={16} />
+            <span>Kembali ke Menu</span>
           </Link>
           <div className="checkout-brand">
-            <strong>Sampaharu Coffee</strong>
+            <strong>SAMPAHARU COFFEE</strong>
             <span>ONLINE ORDERING & QUICK CHECKOUT</span>
           </div>
-          <span className="store-status">● Outlet Buka (Siap Pesan)</span>
+          <span className="store-status">
+            <span className="status-dot" aria-hidden="true" />
+            DELIVERY ONLY
+          </span>
         </div>
+
         <div className="container step-bar">
-          <span>1. Pilih Menu ✓</span>
-          <span className="step-arrow">→</span>
-          <span className="step-active">2. Kustomisasi & Keranjang</span>
-          <span className="step-arrow">→</span>
+          <span>1. Pilih Menu</span>
+          <span className="step-arrow" aria-hidden="true">
+            <IconArrowRight size={14} />
+          </span>
+          <span className="step-active">2. Kustomisasi & Data</span>
+          <span className="step-arrow" aria-hidden="true">
+            <IconArrowRight size={14} />
+          </span>
           <span>3. Konfirmasi & Bayar</span>
         </div>
       </div>
@@ -117,23 +132,25 @@ export function OrderPage() {
         {lines.length === 0 ? (
           <div className="checkout-card empty-cart">
             <span className="empty-icon" aria-hidden="true">
-              🛍
+              <IconBag size={28} />
             </span>
             <strong>Belum ada produk untuk dipesan</strong>
-            <p>Pilih menu, lalu tekan Keranjang atau Pesan pada produk.</p>
+            <p>Pilih menu, lalu tekan Tambah ke Keranjang atau Pesan Langsung pada produk.</p>
             <Link to="/#menu" className="btn btn-primary">
-              Lihat Menu
+              <span>Lihat Menu</span>
+              <IconArrowRight size={15} />
             </Link>
           </div>
         ) : (
           <form onSubmit={submit}>
             <div className="order-head">
               <div>
-                <h1>Konfirmasi & Pembayaran</h1>
+                <span className="eyebrow">CHECKOUT PESANAN</span>
+                <h1>KONFIRMASI & PEMBAYARAN</h1>
                 <p>
                   {isDirect
                     ? "Pesanan langsung dari satu produk."
-                    : "Periksa produk, isi data, lalu pilih metode pembayaran. Untuk QRIS manual, unggah bukti transfer setelah pesanan dibuat."}
+                    : "Periksa produk, isi data pemesan, lalu pilih metode pembayaran."}
                 </p>
               </div>
               {isDirect ? (
@@ -150,7 +167,10 @@ export function OrderPage() {
             <div className="order-grid">
               <div className="order-left">
                 <section className="checkout-card">
-                  <h2>1. Item Pesanan</h2>
+                  <div className="checkout-step-head">
+                    <span className="checkout-step-num">01</span>
+                    <h2>ITEM PESANAN</h2>
+                  </div>
                   <div className="order-item-list">
                     {lines.map((line) => {
                       const product = getProduct(line.productId);
@@ -159,9 +179,9 @@ export function OrderPage() {
                         <div className="order-item" key={`${line.productId}-${line.options}`}>
                           <div className="order-item-thumb">
                             {product.image ? (
-                              <img src={product.image} alt={product.name} />
+                              <img className="bottle-cutout" src={product.image} alt={product.name} />
                             ) : (
-                              product.visual
+                              <IconBottle size={22} />
                             )}
                           </div>
                           <div className="order-item-info">
@@ -170,7 +190,7 @@ export function OrderPage() {
                             <div className="option-chips">
                               {line.options.split(" • ").map((option) => (
                                 <span className="option-chip active" key={option}>
-                                  ✓ {option}
+                                  {option}
                                 </span>
                               ))}
                             </div>
@@ -188,7 +208,7 @@ export function OrderPage() {
                                     updateQty(line.productId, line.options, line.qty - 1)
                                   }
                                 >
-                                  −
+                                  <IconMinus size={12} />
                                 </button>
                                 <strong className="mono">{line.qty}</strong>
                                 <button
@@ -198,20 +218,21 @@ export function OrderPage() {
                                     updateQty(line.productId, line.options, line.qty + 1)
                                   }
                                 >
-                                  +
+                                  <IconPlus size={12} />
                                 </button>
                               </div>
                             )}
                             <button
                               type="button"
-                              className="link-danger"
+                              className="link-danger icon-inline-btn"
                               onClick={() =>
                                 isDirect
                                   ? clearDirectOrder()
                                   : removeLine(line.productId, line.options)
                               }
                             >
-                              Hapus
+                              <IconTrash size={13} />
+                              <span>Hapus</span>
                             </button>
                           </div>
                         </div>
@@ -219,12 +240,15 @@ export function OrderPage() {
                     })}
                   </div>
                   <p className="option-note">
-                    Kustomisasi tersedia: suhu, tingkat manis, dan add-on diatur saat memilih menu.
+                    Suhu dan tingkat manis disesuaikan saat memilih menu.
                   </p>
                 </section>
 
                 <section className="checkout-card">
-                  <h2>2. Informasi Pemesan & Notifikasi</h2>
+                  <div className="checkout-step-head">
+                    <span className="checkout-step-num">02</span>
+                    <h2>INFORMASI PEMESAN & NOTIFIKASI</h2>
+                  </div>
                   <div className="form-grid">
                     <div className="field">
                       <label htmlFor="order-name">Nama Lengkap</label>
@@ -237,7 +261,7 @@ export function OrderPage() {
                     </div>
                     <div className="field">
                       <label htmlFor="order-phone">
-                        Nomor WhatsApp (Untuk struk digital & notifikasi barista)
+                        Nomor WhatsApp (Struk & notifikasi barista)
                       </label>
                       <input
                         id="order-phone"
@@ -258,32 +282,25 @@ export function OrderPage() {
                     />
                     <small>Catatan ini ikut tercatat di transaksi Owner.</small>
                   </div>
-                  <a href={chatHref} target="_blank" rel="noreferrer" className="btn btn-small">
-                    Chat WhatsApp Penjual
+                  <a href={chatHref} target="_blank" rel="noreferrer" className="btn btn-small" style={{ marginTop: 12 }}>
+                    <IconWhatsapp size={15} />
+                    <span>Chat WhatsApp Penjual</span>
                   </a>
                 </section>
 
                 <section className="checkout-card">
-                  <h2>3. Pengambilan & Pembayaran</h2>
-                  <h3 className="option-label">Pilih Metode Pengambilan</h3>
-                  <div className="choice-row">
-                    {pickupOptions.map((item) => (
-                      <label
-                        key={`pickup-${item}`}
-                        className={`choice-chip ${pickup === item ? "active" : ""}`}
-                      >
-                        <input
-                          type="radio"
-                          name="pickup"
-                          checked={pickup === item}
-                          onChange={() => setPickup(item)}
-                        />
-                        {item === pickupOptions[0] ? "🏪 " : "🛵 "}
-                        {item}
-                      </label>
-                    ))}
+                  <div className="checkout-step-head">
+                    <span className="checkout-step-num">03</span>
+                    <h2>PENGAMBILAN & PEMBAYARAN</h2>
                   </div>
-                  <p className="option-note">Estimasi siap: 10 - 15 menit setelah konfirmasi.</p>
+                  <h3 className="option-label">Metode Pengambilan</h3>
+                  <div className="choice-row">
+                    <div className="choice-chip active">
+                      
+                      <span>Pesan Antar</span>
+                    </div>
+                  </div>
+                  <p className="option-note">Pesanan diproses setelah pembayaran QRIS dikonfirmasi.</p>
                   <h3 className="option-label">Metode Pembayaran</h3>
                   <div className="payment-stack">
                     {paymentMethods.map((item) => (
@@ -298,11 +315,11 @@ export function OrderPage() {
                           onChange={() => setPayment(item)}
                         />
                         <span>
-                          <strong>{item === paymentMethods[0] ? "QRIS Manual" : "Bayar Tunai di Outlet"}</strong>
+                          <strong>{item === paymentMethods[0] ? "QRIS Manual (Upload Bukti)" : "Pembayaran QRIS"}</strong>
                           <small>
                             {item === paymentMethods[0]
-                              ? "Simulasi gateway • tidak ada uang sungguhan"
-                              : "Bayar saat ambil di kafe"}
+                              ? "Scan QRIS lalu unggah bukti transfer di halaman status pesanan"
+                              : "Pembayaran hanya melalui QRIS."}
                           </small>
                         </span>
                       </label>
@@ -312,9 +329,9 @@ export function OrderPage() {
               </div>
 
               <aside className="order-right">
-                <section className="checkout-card">
+                <section className="checkout-card summary-editorial-card">
                   <div className="summary-title-row">
-                    <h2>Ringkasan Pesanan</h2>
+                    <h2>RINGKASAN PESANAN</h2>
                     <span className="items-badge">{lines.length} Item</span>
                   </div>
                   <div className="summary-list">
@@ -329,8 +346,12 @@ export function OrderPage() {
                       </div>
                     ))}
                     <div className="summary-row">
+                      <span>Pengambilan</span>
+                      <strong>{pickup}</strong>
+                    </div>
+                    <div className="summary-row">
                       <span>Biaya kemasan</span>
-                      <strong>Disesuaikan outlet</strong>
+                      <strong>Termasuk</strong>
                     </div>
                     <div className="summary-total">
                       <span>Total Bayar</span>
@@ -342,13 +363,18 @@ export function OrderPage() {
                 <section className="submit-card">
                   <button type="submit" className="submit-order" disabled={busy}>
                     <span>{busy ? "Memproses..." : `Buat Pesanan • ${formatRupiah(total)}`}</span>
+                    <IconArrowRight size={16} />
                   </button>
-                  <p>✓ Pesanan otomatis masuk ke Barista Sampaharu & struk ke WhatsApp</p>
+                  <p className="submit-card-note">
+                    <IconCheckCircle size={13} />
+                    <span>Pesanan langsung masuk ke Barista Sampaharu</span>
+                  </p>
                   {error && <div className="note note-danger">{error}</div>}
                 </section>
 
                 <div className="order-secure-note">
-                  🔒 Pembayaran Aman & Terverifikasi • Sampaharu Coffee Official Store
+                  <IconShield size={14} />
+                  <span>Pembayaran Aman & Terverifikasi • Sampaharu Coffee Official</span>
                 </div>
               </aside>
             </div>
@@ -358,5 +384,3 @@ export function OrderPage() {
     </div>
   );
 }
-
-const shortPrice = (value: number) => `${Math.round(value / 1000)}k`;

@@ -1,4 +1,4 @@
-export const DEFAULT_WHATSAPP_NUMBER = "082313743980";
+export const DEFAULT_WHATSAPP_NUMBER = "087749501407";
 
 export function normalizeWhatsappNumber(number: string) {
   const digits = number.replace(/\D/g, "");

@@ -188,6 +188,16 @@ export async function resolveTenant(request, env) {
   return null;
 }
 
+function matchesOriginPattern(pattern, origin) {
+  if (pattern === origin) return true;
+  if (!pattern.includes("*")) return false;
+  const regex = pattern
+    .split("*")
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("[^./]+");
+  return new RegExp(`^${regex}$`, "i").test(origin);
+}
+
 export async function isOriginAllowed(request, env) {
   const origin = request.headers.get("Origin");
   if (!origin) return true;
@@ -196,7 +206,12 @@ export async function isOriginAllowed(request, env) {
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean);
-  if (configured.includes("*") || configured.includes(origin)) return true;
+  if (
+    configured.includes("*") ||
+    configured.some((pattern) => matchesOriginPattern(pattern, origin))
+  ) {
+    return true;
+  }
   if (configured.length === 0 && env.STRICT_CORS !== "true") return true;
 
   let originHost = "";
