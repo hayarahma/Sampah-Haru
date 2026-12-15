@@ -27,6 +27,7 @@ import {
   type Transaction,
 } from "../data/sampleData";
 import { DEFAULT_WHATSAPP_NUMBER } from "../lib/whatsapp";
+import { demoBootstrap } from "../data/demoOwnerData";
 
 function resolveApiUrl() {
   const configured = String(import.meta.env.VITE_API_URL || "").trim().replace(/\/$/, "");
@@ -60,15 +61,62 @@ export function hasOwnerSession(): boolean {
 export function setOwnerToken(token: string | null) {
   ownerToken = token ?? "";
   try {
-    if (ownerToken) window.localStorage.setItem(OWNER_TOKEN_KEY, ownerToken);
-    else window.localStorage.removeItem(OWNER_TOKEN_KEY);
+    if (ownerToken) {
+      window.localStorage.setItem(OWNER_TOKEN_KEY, ownerToken);
+    } else {
+      window.localStorage.removeItem(OWNER_TOKEN_KEY);
+    }
   } catch {
     // Browser tidak mengizinkan localStorage; token tetap tersimpan di memori.
   }
 }
 
-export function logoutOwner() {
+export async function logoutOwner() {
+  const token = ownerToken;
+  if (token) {
+    try {
+      await fetch(`${API_URL}/owner/logout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch {
+      // Abaikan error jaringan; sesi server akan kedaluwarsa sendiri.
+    }
+  }
   setOwnerToken(null);
+}
+
+export type OwnerSessionInfo = {
+  ok: boolean;
+  id?: string;
+  email: string;
+  username?: string;
+  name?: string;
+  role?: "main_owner" | "staff" | "owner";
+  isMain?: boolean;
+  permissions?: string[];
+};
+
+export function isDemoOwnerMode() {
+  return typeof window !== "undefined" && window.location.pathname.startsWith("/owner-demo");
+}
+
+export async function getOwnerSession() {
+  if (isDemoOwnerMode()) {
+    return {
+      ok: true,
+      id: "demo-owner",
+      email: "owner.demo@sampaharu.local",
+      name: "Owner Demo",
+      role: "main_owner",
+      isMain: true,
+      permissions: ["transactions", "products", "recipes", "stock", "analysis", "restock", "reports", "settings", "menu", "flexible"],
+    } as OwnerSessionInfo;
+  }
+  return api<OwnerSessionInfo>("/owner/session");
 }
 
 // --- Customer auth (separate token, same storage pattern) ---
@@ -160,10 +208,15 @@ export async function fetchOwnerPaymentProofBlob(orderId: string) {
 }
 
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const demo = isDemoOwnerMode();
+  if (demo && init?.method && init.method.toUpperCase() !== "GET") {
+    throw new Error("Mode demo: aksi dinonaktifkan.");
+  }
   const headers = new Headers(init?.headers);
   if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
-  if (ownerToken && !headers.has("Authorization")) {
+  // Token produksi tidak pernah dipakai dari halaman demo.
+  if (ownerToken && !demo && !headers.has("Authorization")) {
     headers.set("Authorization", `Bearer ${ownerToken}`);
   }
 
@@ -181,8 +234,12 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
 export type OwnerAccount = {
   id: string;
   email: string;
+  username?: string;
   name: string;
   role: string;
+  status?: string;
+  isMain?: boolean;
+  permissions?: string[];
   createdAt: number;
   isCurrent: boolean;
 };
@@ -190,45 +247,156 @@ export type OwnerAccount = {
 export type OwnerAccountsState = {
   canRegister: boolean;
   maxOwners: number;
+  activeCount?: number;
+  slotsLeft?: number;
   currentUserId: string | null;
+  currentIsMain?: boolean;
   owners: OwnerAccount[];
+  inactiveOwners?: OwnerAccount[];
 };
 
-export async function loginOwner(email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/login", {
+export type OwnerInvite = {
+  id: string;
+  permissions: string[];
+  expiresAt: number;
+  usedAt?: number | null;
+  revokedAt?: number | null;
+  createdAt: number;
+  status: "active" | "used" | "expired" | "revoked";
+};
+
+export async function loginOwner(identifier: string, password: string) {
+  const data = await api<{
+    token: string;
+    demo?: boolean;
+    email?: string;
+    username?: string;
+    name?: string;
+    role?: string;
+    isMain?: boolean;
+    permissions?: string[];
+  }>("/owner/login", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ identifier, password }),
   });
   setOwnerToken(data.token);
   return data;
 }
 
 export async function getOwnerRegistrationStatus() {
-  return api<{ canRegister: boolean; maxOwners: number }>("/owner/registration-status");
+  return api<{
+    canRegister: boolean;
+    publicRegistration?: boolean;
+    adminManaged?: boolean;
+    inviteRequired?: boolean;
+    maxOwners: number;
+    activeCount?: number;
+    slotsLeft?: number;
+    hasOwner?: boolean;
+  }>("/owner/registration-status");
 }
 
-export async function registerFirstOwner(email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string }>("/owner/register-first", {
+export type OwnerInviteInfo = {
+  valid: boolean;
+  reason?: string;
+  tenantName?: string;
+  role?: string;
+  permissions?: string[];
+  expiresAt?: number | null;
+  activeCount?: number;
+  maxOwners?: number;
+  slotsLeft?: number;
+};
+
+export async function getOwnerInviteInfo(code: string) {
+  return api<OwnerInviteInfo>(`/owner/invite-info?code=${encodeURIComponent(code)}`);
+}
+
+export async function registerOwnerWithInvite(payload: {
+  code: string;
+  name: string;
+  email: string;
+  username: string;
+  password: string;
+}) {
+  const data = await api<{ token: string; demo?: boolean; email?: string; username?: string; name?: string; isMain?: boolean; permissions?: string[] }>("/owner/register-invite", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(payload),
   });
   setOwnerToken(data.token);
   return data;
+}
+
+export async function registerOwner(name: string, email: string, password: string) {
+  const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/register", {
+    method: "POST",
+    body: JSON.stringify({ name, email, password }),
+  });
+  setOwnerToken(data.token);
+  return data;
+}
+
+export async function registerFirstOwner(email: string, password: string) {
+  // backward compat
+  return registerOwner("Owner", email, password);
 }
 
 export async function listOwnerAccounts() {
   return api<OwnerAccountsState>("/owner/accounts");
 }
 
-export async function addOwnerAccount(email: string, password: string) {
+export async function addOwnerAccount(
+  name: string,
+  email: string,
+  password: string,
+  username?: string,
+  permissions?: string[],
+) {
   return api<OwnerAccountsState>("/owner/accounts", {
     method: "POST",
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify({ name, email, password, username: username || "", permissions }),
+  });
+}
+
+export async function updateOwnerAccount(
+  id: string,
+  payload: {
+    name: string;
+    email: string;
+    username?: string;
+    status?: "active" | "disabled";
+    permissions?: string[];
+    password?: string;
+  },
+) {
+  return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
   });
 }
 
 export async function deleteOwnerAccount(id: string) {
   return api<OwnerAccountsState>(`/owner/accounts/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listOwnerInvites() {
+  return api<{ invites: OwnerInvite[]; maxOwners: number; activeCount: number }>("/owner/invites");
+}
+
+export async function createOwnerInvite(permissions: string[], expiresInHours = 72) {
+  return api<{
+    invite: OwnerInvite & { code: string };
+    message?: string;
+  }>("/owner/invites", {
+    method: "POST",
+    body: JSON.stringify({ permissions, expiresInHours }),
+  });
+}
+
+export async function revokeOwnerInvite(id: string) {
+  return api<{ ok: boolean }>(`/owner/invites/${encodeURIComponent(id)}`, {
     method: "DELETE",
   });
 }
@@ -446,6 +614,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (isDemoOwnerMode()) {
+      applyBootstrap(demoBootstrap as unknown as Bootstrap);
+      setApiOnline(false);
+      setBootstrapStatus("ready");
+      return;
+    }
     if (!apiOnline) setBootstrapStatus("loading");
     try {
       const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
@@ -466,6 +640,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     let retryTimer: number | undefined;
 
     const loadBootstrap = async () => {
+      if (isDemoOwnerMode()) {
+        applyBootstrap(demoBootstrap as unknown as Bootstrap);
+        setApiOnline(false);
+        setBootstrapStatus("ready");
+        return;
+      }
       const path = ownerToken ? "/owner/bootstrap" : "/bootstrap";
       try {
         const data = await api<Bootstrap>(path);
@@ -499,6 +679,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [orders],
   );
   useEffect(() => {
+    if (isDemoOwnerMode()) return;
     if (!apiOnline || !orderIdsKey) return;
     const ids = orderIdsKey.split("|").filter(Boolean);
     let active = true;
@@ -561,12 +742,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const getPageContent = useCallback(
     (pathname: string) => {
-      const exact = pageContents.find((item) => item.pageKey === pathname);
+      const normalized = pathname.startsWith("/owner-demo") ? pathname.replace(/^\/owner-demo/, "/owner") : pathname;
+      const exact = pageContents.find((item) => item.pageKey === normalized);
       if (exact) return exact;
       return pageContents.find((item) => {
         if (item.pageKey === "/") return false;
         const prefix = item.pageKey.replace(/:[^/]+$/, "");
-        return prefix.length > 1 && pathname.startsWith(prefix);
+        return prefix.length > 1 && normalized.startsWith(prefix);
       });
     },
     [pageContents],
@@ -574,6 +756,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const runMutation = useCallback(
     async (path: string, init: RequestInit, fallback: () => void) => {
+      if (isDemoOwnerMode()) {
+        fallback();
+        return;
+      }
       if (apiOnline) {
         try {
           await api(path, init);

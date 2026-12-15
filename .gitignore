@@ -1,15 +1,21 @@
 node_modules/
 dist/
 build/
+.wrangler/
 .env
 .env.*
 !.env.example
+.dev.vars
+.dev.vars.*
 
 # Database lokal dan file WAL SQLite jangan pernah ikut ke Git.
 server/data/
 *.db
 *.db-shm
 *.db-wal
+
+# Backup/export D1 berisi data pelanggan; jangan pernah masuk Git.
+backup/
 
 .DS_Store
 npm-debug.log*

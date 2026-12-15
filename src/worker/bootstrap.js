@@ -89,8 +89,20 @@ export async function loadTenantContext(env, tenantId) {
   };
 }
 
-export async function buildBootstrap(env, context, { includeOwnerData = false } = {}) {
+export async function buildBootstrap(
+  env,
+  context,
+  { includeOwnerData = false, permissions = null } = {},
+) {
   const tenantId = context.tenantId;
+  // permissions = null dipakai endpoint publik dan Main Owner (akses penuh).
+  // Untuk Staff, bagian data owner hanya dikembalikan jika izinnya diberikan.
+  const allowed = permissions ? new Set(permissions) : null;
+  const can = (permission) => !allowed || allowed.has(permission);
+  const scoped = (permission, rows) => (can(permission) ? rows : []);
+  const scopedAll = (permission, sql, params) =>
+    can(permission) ? d1All(env.DB, sql, ...params) : Promise.resolve([]);
+
   const [products, pageContents] = await Promise.all([
     d1All(env.DB, "SELECT * FROM products WHERE tenant_id = ?", tenantId),
     d1All(
@@ -114,27 +126,27 @@ export async function buildBootstrap(env, context, { includeOwnerData = false } 
 
   const [ingredients, recipeRows, orders, movements, purchaseOrders, shipments] =
     await Promise.all([
-      d1All(env.DB, "SELECT * FROM ingredients WHERE tenant_id = ?", tenantId),
-      d1All(env.DB, "SELECT * FROM recipes WHERE tenant_id = ?", tenantId),
-      d1All(
-        env.DB,
+      scopedAll("stock", "SELECT * FROM ingredients WHERE tenant_id = ?", [tenantId]),
+      scopedAll("recipes", "SELECT * FROM recipes WHERE tenant_id = ?", [tenantId]),
+      scopedAll(
+        "transactions",
         "SELECT * FROM orders WHERE tenant_id = ? ORDER BY id DESC",
-        tenantId,
+        [tenantId],
       ),
-      d1All(
-        env.DB,
+      scopedAll(
+        "stock",
         "SELECT * FROM stock_movements WHERE tenant_id = ? ORDER BY id DESC",
-        tenantId,
+        [tenantId],
       ),
-      d1All(
-        env.DB,
+      scopedAll(
+        "restock",
         "SELECT * FROM purchase_orders WHERE tenant_id = ? ORDER BY id DESC",
-        tenantId,
+        [tenantId],
       ),
-      d1All(
-        env.DB,
+      scopedAll(
+        "restock",
         "SELECT * FROM reseller_shipments WHERE tenant_id = ? ORDER BY shipped_at DESC, id DESC",
-        tenantId,
+        [tenantId],
       ),
     ]);
 
@@ -148,14 +160,15 @@ export async function buildBootstrap(env, context, { includeOwnerData = false } 
     });
   }
 
+  // Kunci tetap dikirim (array kosong) agar frontend tidak jatuh ke data contoh.
   return {
     ...bootstrap,
-    ingredients: ingredients.map(toIngredient),
-    recipes: Array.from(recipesByProduct, ([productId, items]) => ({ productId, items })),
-    orders: orders.map((row) => toOrder(row, tenantId)),
-    transactions: orders.map(toTransaction),
-    stockMovements: movements.map(toMovement),
-    purchaseOrders: purchaseOrders.map(toPurchaseOrder),
-    resellerShipments: shipments.map(toResellerShipment),
+    ingredients: scoped("stock", ingredients).map(toIngredient),
+    recipes: scoped("recipes", Array.from(recipesByProduct, ([productId, items]) => ({ productId, items }))),
+    orders: scoped("transactions", orders).map((row) => toOrder(row, tenantId)),
+    transactions: scoped("transactions", orders).map(toTransaction),
+    stockMovements: scoped("stock", movements).map(toMovement),
+    purchaseOrders: scoped("restock", purchaseOrders).map(toPurchaseOrder),
+    resellerShipments: scoped("restock", shipments).map(toResellerShipment),
   };
 }

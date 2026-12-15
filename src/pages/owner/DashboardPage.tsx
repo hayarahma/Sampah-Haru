@@ -4,26 +4,75 @@ import { Card, Metric, PageHeader, StatusBadge } from "../../components/ui";
 import { useApp, apiBase } from "../../context/AppContext";
 import { formatRupiah, getStockStatus } from "../../data/sampleData";
 
-type Report = { revenue:number; hpp:number|null; grossProfit:number|null; paidCount:number; ordersCount:number; avgOrder:number; series:{label:string;revenue:number;orders:number}[]; unknownHppCount:number; note:string };
+type Report = {
+  revenue: number;
+  hpp: number | null;
+  grossProfit: number | null;
+  paidCount: number;
+  ordersCount: number;
+  avgOrder: number;
+  series: { label: string; revenue: number; orders: number }[];
+  unknownHppCount: number;
+  note: string;
+};
 
 export function DashboardPage() {
   const { productList, stock, transactionList } = useApp();
   const [report, setReport] = useState<Report | null>(null);
-  const alerts = stock.filter((item) => getStockStatus(item) !== "Aman");
-  const recent = transactionList.slice(0, 4);
+
+  const isDemo = typeof window !== "undefined" && window.location.pathname.startsWith("/owner-demo");
+
+  const viewProducts = productList;
+  const viewStock = stock;
+  const viewTransactions = transactionList;
+
+  const alerts = viewStock.filter((item) => getStockStatus(item) !== "Aman");
+  const recent = viewTransactions.slice(0, 4);
 
   useEffect(() => {
-    // load report from API (owner session token already attached by context api helper through a window fetch isn't available; use direct fetch with stored token)
+    if (isDemo) return;
     const token = localStorage.getItem("sampaharu.owner-token.v1");
     if (!token) return;
     fetch(`${apiBase}/owner/reports?period=7d`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.ok ? r.json() : null)
-      .then(d => { if (d?.report) setReport(d.report); })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.report) setReport(d.report);
+      })
       .catch(() => {});
-  }, [apiBase, transactionList.length]);
+  }, [apiBase, isDemo, viewTransactions.length]);
 
-  const series = report?.series?.length ? report.series : [];
-  const maxRev = Math.max(1, ...series.map(s=>s.revenue));
+  const activeReport: Report = isDemo ? {
+    revenue: 1485000,
+    hpp: 520000,
+    grossProfit: 965000,
+    paidCount: 42,
+    ordersCount: 46,
+    avgOrder: 32282,
+    unknownHppCount: 0,
+    note: "Data dummy preview",
+    series: [
+      { label: "Sen", revenue: 185000, orders: 6 },
+      { label: "Sel", revenue: 210000, orders: 7 },
+      { label: "Rab", revenue: 165000, orders: 5 },
+      { label: "Kam", revenue: 240000, orders: 7 },
+      { label: "Jum", revenue: 295000, orders: 9 },
+      { label: "Sab", revenue: 215000, orders: 7 },
+      { label: "Min", revenue: 175000, orders: 5 }
+    ]
+  } : (report || {
+    revenue: 0,
+    hpp: 0,
+    grossProfit: 0,
+    paidCount: 0,
+    ordersCount: 0,
+    avgOrder: 0,
+    unknownHppCount: 0,
+    note: "",
+    series: []
+  });
+
+  const series = activeReport.series.length ? activeReport.series : [];
+  const maxRev = Math.max(1, ...series.map((s) => s.revenue));
 
   return (
     <>
@@ -34,9 +83,9 @@ export function DashboardPage() {
       />
 
       <div className="kpi-grid">
-        <Metric label="Pendapatan (7 hari)" value={report ? formatRupiah(report.revenue) : "Rp 0"} note={report ? `${report.paidCount} transaksi lunas` : "Memuat..."} />
-        <Metric label="Transaksi (7 hari)" value={report ? String(report.ordersCount) : "0"} note={report ? `Rata-rata ${formatRupiah(report.avgOrder)}` : "-"} />
-        <Metric label="Produk aktif" value={String(productList.filter(p=>p.available).length)} note={`dari ${productList.length} produk`} />
+        <Metric label="Pendapatan (7 hari)" value={formatRupiah(activeReport.revenue)} note={`${activeReport.paidCount} transaksi lunas`} />
+        <Metric label="Transaksi (7 hari)" value={String(activeReport.ordersCount)} note={`Rata-rata ${formatRupiah(activeReport.avgOrder)}`} />
+        <Metric label="Produk aktif" value={String(viewProducts.filter(p=>p.available).length)} note={`dari ${viewProducts.length} produk`} />
         <Metric label="Peringatan stok" value={String(alerts.length)} note="Perlu tindak lanjut" />
       </div>
 

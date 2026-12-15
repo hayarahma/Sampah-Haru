@@ -14,13 +14,47 @@ const periods = [
   { key: "month", label: "Bulan Ini" },
 ] as const;
 
+const DEMO_REPORT: Report = {
+  period: "7d",
+  revenue: 1485000,
+  hpp: 520000,
+  grossProfit: 965000,
+  netProfit: 965000,
+  ordersCount: 46,
+  paidCount: 42,
+  avgOrder: 32282,
+  unknownHppCount: 0,
+  note: "Data dummy preview lokal (mode demo).",
+  topProducts: [
+    { name: "Kopi Susu Gula Aren", qty: 28, revenue: 504000 },
+    { name: "Caffe Latte", qty: 14, revenue: 308000 },
+    { name: "Americano", qty: 12, revenue: 180000 },
+  ],
+  series: [
+    { label: "Sen", revenue: 185000, orders: 6 },
+    { label: "Sel", revenue: 210000, orders: 7 },
+    { label: "Rab", revenue: 165000, orders: 5 },
+    { label: "Kam", revenue: 240000, orders: 7 },
+    { label: "Jum", revenue: 295000, orders: 9 },
+    { label: "Sab", revenue: 215000, orders: 7 },
+    { label: "Min", revenue: 175000, orders: 5 },
+  ],
+};
+
 export function ReportsPage() {
+  const isDemo = typeof window !== "undefined" && window.location.pathname.startsWith("/owner-demo");
   const [period, setPeriod] = useState<string>("7d");
-  const [report, setReport] = useState<Report | null>(null);
+  const [report, setReport] = useState<Report | null>(isDemo ? { ...DEMO_REPORT, period: "7d" } : null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (isDemo) {
+      setError("");
+      setLoading(false);
+      setReport({ ...DEMO_REPORT, period });
+      return;
+    }
     const token = localStorage.getItem("sampaharu.owner-token.v1");
     if (!token) { setError("Sesi owner tidak ditemukan. Silakan login ulang."); return; }
     setLoading(true); setError("");
@@ -30,7 +64,7 @@ export function ReportsPage() {
       .then(d => setReport(d.report))
       .catch(e => setError(e.message || "Gagal memuat laporan"))
       .finally(()=>setLoading(false));
-  }, [period]);
+  }, [period, isDemo]);
 
   const series = report?.series ?? [];
   const maxRev = Math.max(1, ...series.map(s=>s.revenue));

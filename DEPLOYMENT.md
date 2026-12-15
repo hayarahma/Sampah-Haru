@@ -17,11 +17,14 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 ## 1. Pemeriksaan lokal yang sudah dilakukan
 
 - `npm run build` — build frontend tanpa mengubah UI/UX.
-- `npm run worker:test` — 56 pemeriksaan terhadap Worker API:
+- `npm run worker:test` — 161 pemeriksaan terhadap Worker API:
   - 21 endpoint lama;
   - checkout, pembayaran dummy, potong stok otomatis, resep;
   - CRUD produk, stok, PO, reseller, halaman, dan pengaturan;
-  - login Owner, sesi, dan pencabutan token;
+  - login Owner via email/username, sesi, dan pencabutan token;
+  - model akun maksimal 5 (1 Main Owner + 4 Staff), izin Staff, reset password, dan proteksi role;
+  - undangan Staff sekali pakai; pendaftaran publik Owner nonaktif secara default;
+  - autentikasi customer (register, login, sesi, order, logout);
   - isolasi dua tenant;
   - unggah dan baca aset R2.
 - `node scripts/export-legacy-data.mjs` — export 9 tabel lama ke `import/sampaharu-data.sql` tanpa menimpa database sumber.
@@ -32,6 +35,11 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 | File | Fungsi |
 | --- | --- |
 | `migrations/0001_initial_schema.sql` | Schema D1 multi-tenant: 15 tabel, 11 index. |
+| `migrations/0002_customer_auth_and_snapshots.sql` | Additive: customer auth, riwayat status order, snapshot HPP/pembayaran. |
+| `migrations/0003_qris_manual_payment.sql` | Additive: pengaturan QRIS manual & bukti bayar. |
+| `migrations/0004_owner_main_role.sql` | Additive: penanda Main Owner (`tenant_members.is_main`). |
+| `migrations/0005_owner_username.sql` | Additive: kolom `users.username` untuk login email/username. |
+| `migrations/0006_owner_staff_permissions.sql` | Additive: izin Staff, tabel undangan, dan trigger batas 5 akun aktif. |
 | `seed/tenant-sampaharu.sql` | Seed tenant pertama dan `tenant_settings`. Terpisah dari migration. |
 | `import/sampaharu-data.sql` | Data lama Sampaharu dengan `tenant_id='sampaharu'` di 9 tabel. |
 | `src/worker/index.js` | Worker API dengan 21 endpoint lama + aset R2 + logout. |
@@ -82,7 +90,20 @@ Lokal:
 npx wrangler d1 migrations apply sampaharu-db --local --config wrangler.api.toml
 ```
 
-Remote:
+Remote — **wajib backup dan verifikasi dulu** (lihat di bawah):
+
+```bash
+# 1) Export D1 produksi ke file SQL
+npx wrangler d1 export sampaharu-db --remote --config wrangler.api.toml \
+  --output backup/sampaharu-$(date +%Y%m%d-%H%M%S).sql
+
+# 2) Pastikan file backup terbaca dan berisi data inti
+head -20 backup/sampaharu-*.sql
+grep -c "INSERT INTO" backup/sampaharu-*.sql
+grep "INSERT INTO \"\?orders" backup/sampaharu-*.sql | head -3
+```
+
+Jangan jalankan migration remote sebelum file backup ada, ukurannya wajar, dan berisi `INSERT` untuk tabel bisnis (orders, products, users, tenant_members). Migration `0002`–`0006` bersifat aditif (tanpa `DROP`/`DELETE` data bisnis), tetapi backup tetap wajib.
 
 ```bash
 npx wrangler d1 migrations apply sampaharu-db --remote --config wrangler.api.toml
@@ -100,13 +121,15 @@ npx wrangler d1 execute sampaharu-db --config wrangler.api.toml \
 
 `import/sampaharu-data.sql` memakai `INSERT OR REPLACE`. Jalankan hanya setelah Anda menyetujui penimpaan baris dengan `tenant_id='sampaharu'` di D1. Database SQLite lokal tidak berubah.
 
-### 3.5 Buat akun Owner
+### 3.5 Buat akun Main Owner pertama
 
 ```bash
-node scripts/create-owner.mjs sampaharu owner@sampaharu.co
+node scripts/create-owner.mjs sampaharu owner@sampaharu.co --username=owner
 ```
 
-Kata sandi diminta secara interaktif, minimal 12 karakter, dan hanya disimpan sebagai hash PBKDF2 di D1. Tambahkan `--local` untuk D1 lokal atau `--reset-password` jika memang ingin mengganti password akun yang sudah ada.
+Kata sandi diminta secara interaktif, minimal 12 karakter, dan hanya disimpan sebagai hash PBKDF2 di D1. Akun pertama pada tenant otomatis menjadi **Main Owner**; akun berikutnya dibuat sebagai **Staff**. Tambahkan `--local` untuk D1 lokal atau `--reset-password` jika memang ingin mengganti password akun yang sudah ada tanpa menghapus membership/sesi lain.
+
+Setelah login, Main Owner membuat Staff dan kode undangan dari menu **Akun Owner**. Jangan mengaktifkan `OWNER_PUBLIC_REGISTRATION` kecuali benar-benar diperlukan.
 
 ### 3.6 Deploy Worker
 
@@ -179,18 +202,66 @@ Tanpa tindakan akun Cloudflare ini, link final belum bisa memakai domain sendiri
 
 - Token Owner berlaku 12 jam, memiliki `jti` yang sama dengan `owner_sessions.id`, dan dapat dicabut.
 - Setiap permintaan sesi memeriksa tanda tangan, masa berlaku, status sesi, tenant, user, dan keanggotaan.
+- Maksimal 5 akun aktif per tenant ditegakkan oleh guard SQL dan trigger D1; Main Owner tidak dapat dihapus dan hanya boleh ada satu.
+- Izin Staff (transaksi, produk, resep, stok, analisis, restock, laporan, pengaturan, menu, fleksibel) divalidasi di backend, termasuk data yang dikembalikan `/api/owner/bootstrap` dan akses unggah aset.
+- Undangan Staff disimpan sebagai hash SHA-256, sekali pakai, dan memiliki masa berlaku.
 - Semua query bisnis memakai `tenant_id`.
 - Gambar lama Sampaharu tetap memakai path `/images/products/...` dari Pages.
 - Gambar baru disimpan di R2 dengan kunci `tenants/<tenant_id>/products/...`.
 - Pembayaran masih dummy. Webhook belum terhubung ke gateway sungguhan.
-- Belum ada commit atau push.
+- Commit lokal tersedia (`59a34b2`, `3bf263a`, `c925734`); push ke `origin/main` masih menunggu persetujuan karena dapat memicu build/deploy Pages otomatis.
 
-## 7. Checklist go-live
+## 7. Akses Cloudflare dan otorisasi pemilik
+
+Resource produksi berada di akun **Hayarahma** (`d3635affa6df29fda34949fb93c11812`). Login Wrangler lokal saat ini menggunakan OAuth Keisya; `wrangler whoami` menampilkan kedua akun, tetapi percobaan `wrangler d1 export --remote` ke akun Hayarahma gagal dengan **Authentication error [10000]** — izin D1 belum diberikan. Jangan menganggap akun Keisya otomatis memiliki akses.
+
+Cara mendapatkan otorisasi tanpa membagikan password:
+
+1. Pemilik akun Hayarahma membuat **API Token** di *Cloudflare Dashboard → My Profile → API Tokens* dengan izin:
+   - `D1:Edit` (atau `D1:Read` untuk backup),
+   - `Workers Scripts:Edit`,
+   - `Pages:Edit`,
+   - `Account:Read`, `Zone:Read` bila memakai domain sendiri.
+   Token sebaiknya dibatasi hanya untuk akun Hayarahma dan resources `sampaharu-db`, `sampaharu-api`, `sampaharu-web`.
+2. Pemilik menyerahkan token melalui kanal rahasia (mis. 1Password) dan developer mengekspornya sebagai variabel lingkungan `CLOUDFLARE_API_TOKEN` — **jangan** menulisnya ke `.env`, `wrangler.toml`, atau chat.
+3. Alternatif: pemilik akun menjalankan sendiri perintah deployment di bawah setelah backup terverifikasi.
+4. Jika organisasi memakai **super admin**, minta admin menambahkan membership/role yang diperlukan untuk akun Keisya, lalu `wrangler login` ulang.
+
+Prosedur yang bisa dijalankan pemilik akun sendiri (urutan sudah aman):
+
+```bash
+# 0) Pastikan akun yang dipakai benar-benar Hayarahma
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npx wrangler whoami
+
+# 1) Backup D1 produksi dan verifikasi isinya (WAJIB sebelum migrasi)
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler d1 export sampaharu-db --remote --config wrangler.api.toml \
+  --output backup/sampaharu-prod-$(date +%Y%m%d-%H%M%S).sql -y
+head -20 backup/sampaharu-prod-*.sql
+grep -c "INSERT INTO" backup/sampaharu-prod-*.sql
+
+# 2) Migrasi 0005/0006 ke production
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler d1 migrations apply sampaharu-db --remote --config wrangler.api.toml
+
+# 3) Secret (nilai tidak pernah ditampilkan)
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 \
+  npx wrangler secret put OWNER_SESSION_SECRET --config wrangler.api.toml
+
+# 4) Deploy Worker, lalu build + deploy Pages dengan VITE_API_URL produksi
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run worker:deploy
+VITE_API_URL=https://sampaharu-api.hayarahma513.workers.dev/api npm run build
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run pages:deploy
+```
+
+## 8. Checklist go-live
 
 - [ ] `database_id` asli terisi di `wrangler.api.toml`.
 - [ ] D1, R2, dan secret sudah dibuat di Cloudflare.
 - [ ] Migration, seed, dan import data selesai.
-- [ ] Owner pertama bisa login.
+- [ ] Owner pertama bisa login dan otomatis menjadi Main Owner.
+- [ ] Main Owner bisa menambah Staff dan membuat undangan; Staff bisa login sesuai izin.
+- [ ] Akun keenam ditolak dan halaman Akun Owner menampilkan kapasitas 5/5.
 - [ ] Worker sehat di `/api/health`.
 - [ ] Frontend di-build dengan `VITE_API_URL` produksi.
 - [ ] Custom domain Pages dan Worker aktif.

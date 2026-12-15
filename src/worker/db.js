@@ -21,9 +21,9 @@ export async function d1Try(db, sql, ...params) {
   }
 }
 
-let _schemaReady = false;
+const _readyDbs = new WeakSet();
 export async function ensureRuntimeSchema(db) {
-  if (_schemaReady) return;
+  if (!db || _readyDbs.has(db)) return;
   const statements = [
     `CREATE TABLE IF NOT EXISTS customers (
       tenant_id TEXT NOT NULL, id TEXT NOT NULL, email TEXT NOT NULL COLLATE NOCASE,
@@ -60,6 +60,19 @@ export async function ensureRuntimeSchema(db) {
     `CREATE INDEX IF NOT EXISTS idx_customer_sessions_lookup ON customer_sessions(tenant_id,customer_id,expires_at)`,
     `CREATE INDEX IF NOT EXISTS idx_order_status_history_order ON order_status_history(tenant_id,order_id,created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_orders_tenant_customer ON orders(tenant_id,customer_id,created_at)`,
+    `CREATE TABLE IF NOT EXISTS owner_invites (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+      code_hash TEXT NOT NULL,
+      created_by TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      permissions TEXT NOT NULL DEFAULT '[]',
+      expires_at INTEGER NOT NULL,
+      used_at INTEGER,
+      used_by TEXT,
+      revoked_at INTEGER,
+      created_at INTEGER NOT NULL)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_invites_code ON owner_invites(code_hash)`,
+    `CREATE INDEX IF NOT EXISTS idx_owner_invites_tenant ON owner_invites(tenant_id,expires_at DESC)`,
   ];
   for (const sql of statements) await d1Try(db, sql);
   const alters = [
@@ -96,9 +109,50 @@ export async function ensureRuntimeSchema(db) {
     "ALTER TABLE orders ADD COLUMN payment_verified_by TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE orders ADD COLUMN payment_verified_at INTEGER",
     "ALTER TABLE orders ADD COLUMN payment_rejection_reason TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE tenant_members ADD COLUMN is_main INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE tenant_members ADD COLUMN permissions TEXT",
+    "ALTER TABLE users ADD COLUMN username TEXT",
   ];
   for (const sql of alters) await d1Try(db, sql);
-  _schemaReady = true;
+  const postAlterStatements = [
+    `CREATE INDEX IF NOT EXISTS idx_tenant_members_main ON tenant_members(tenant_id,is_main,status)`,
+    `UPDATE tenant_members
+     SET is_main = 1
+     WHERE rowid IN (
+       SELECT tm.rowid
+       FROM tenant_members tm
+       WHERE tm.status = 'active'
+         AND tm.is_main = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM tenant_members tm2
+           WHERE tm2.tenant_id = tm.tenant_id AND tm2.status = 'active' AND tm2.is_main = 1
+         )
+         AND tm.created_at = (
+           SELECT MIN(tm3.created_at) FROM tenant_members tm3
+           WHERE tm3.tenant_id = tm.tenant_id AND tm3.status = 'active'
+         )
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_tenant_members_one_main ON tenant_members(tenant_id) WHERE is_main = 1 AND status = 'active'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username COLLATE NOCASE) WHERE username IS NOT NULL AND username != ''`,
+    // Akun non-Main Owner yang sudah ada (termasuk akun "owner" lama) diberi
+    // akses penuh ke fitur bisnis; pengelolaan akun tetap khusus Main Owner.
+    `UPDATE tenant_members
+     SET permissions = '["transactions","products","recipes","stock","analysis","restock","reports","settings","menu","flexible"]'
+     WHERE permissions IS NULL AND COALESCE(is_main, 0) = 0`,
+    // Batas 5 akun aktif per tenant ditegakkan di database.
+    `CREATE TRIGGER IF NOT EXISTS trg_tenant_members_max5_insert
+     BEFORE INSERT ON tenant_members
+     WHEN NEW.status = 'active'
+       AND (SELECT COUNT(*) FROM tenant_members WHERE tenant_id = NEW.tenant_id AND status = 'active') >= 5
+     BEGIN SELECT RAISE(ABORT, 'MAX_ACCOUNTS_REACHED'); END`,
+    `CREATE TRIGGER IF NOT EXISTS trg_tenant_members_max5_update
+     BEFORE UPDATE OF status, tenant_id ON tenant_members
+     WHEN NEW.status = 'active' AND OLD.status <> 'active'
+       AND (SELECT COUNT(*) FROM tenant_members WHERE tenant_id = NEW.tenant_id AND status = 'active') >= 5
+     BEGIN SELECT RAISE(ABORT, 'MAX_ACCOUNTS_REACHED'); END`,
+  ];
+  for (const sql of postAlterStatements) await d1Try(db, sql);
+  _readyDbs.add(db);
 }
 
 export async function d1First(db, sql, ...params) {
