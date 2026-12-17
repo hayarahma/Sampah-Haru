@@ -3,7 +3,10 @@
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const PBKDF2_ITERATIONS = 150000;
+// Cloudflare Workers Web Crypto menolak PBKDF2 di atas 100.000 iterasi.
+// 100.000 tetap sesuai rekomendasi OWASP dan mendukung hash lama karena
+// verifyPassword membaca jumlah iterasi dari string hash yang tersimpan.
+const PBKDF2_ITERATIONS = 100000;
 
 function bytesToBase64Url(bytes) {
   let binary = "";
