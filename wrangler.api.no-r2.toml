@@ -35,7 +35,7 @@ migrations_dir = "migrations"
 DEFAULT_TENANT_ID = "sampaharu"
 PAYMENT_MODE = "dummy"
 PLATFORM_DOMAIN = ""
-CORS_ORIGIN = "https://sampaharu-web.pages.dev"
+CORS_ORIGIN = "https://sampaharu-web.pages.dev,https://sampaharu-web-6p2.pages.dev,https://522f237f.sampaharu-web-6p2.pages.dev,http://localhost:5173,http://localhost:4173,https://a0573fa6.sampaharu-web-6p2.pages.dev"
 VITE_WHATSAPP_NUMBER = ""
 # Pendaftaran publik menghasilkan permintaan yang WAJIB disetujui Main Owner.
 OWNER_PUBLIC_REGISTRATION = "true"
