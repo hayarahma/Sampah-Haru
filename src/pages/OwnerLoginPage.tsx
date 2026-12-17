@@ -214,21 +214,37 @@ export function OwnerLoginPage() {
   };
 
   return (
-    <div className="owner-auth-page">
-      <div className="card login-card owner-auth-card">
-        <div className="owner-auth-brand">
-          <div className="owner-auth-logo" aria-hidden="true">☕</div>
-          <div>
-            <span className="eyebrow">Sampaharu Coffee • Owner Portal</span>
-            <h1>{mode === "register" ? "Daftar Akun Staff" : "Masuk Owner"}</h1>
-          </div>
-        </div>
+    <div className="owner-auth-shell">
+      <div className="container">
+        <div className="auth-split-layout">
+          <aside className="auth-brand-aside">
+            <span className="auth-aside-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9h12a3 3 0 1 1 0 6h-1.2"/><path d="M3 9v5a4 4 0 0 0 4 4h4a4 4 0 0 0 4-4V9"/><path d="M7 3v2M11 3v2"/></svg>
+            </span>
+            <span className="showcase-eyebrow">SAMPAHARU OWNER PORTAL</span>
+            <h2>KELOLA PRODUK, STOK & TRANSAKSI OUTLET.</h2>
+            <p>
+              Dashboard operasional terpadu untuk memantau penjualan harian, verifikasi QRIS, resep bahan baku, dan analisis EOQ/ROP.
+            </p>
+            <ul className="auth-benefit-list">
+              <li><span style={{display:'inline-flex'}}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M8 3h8l1 4H7l1-4Z"/><path d="M7 7h10l-1 14H8L7 7Z"/></svg></span><span>Sinkron langsung dengan Katalog Customer</span></li>
+              <li><span style={{display:'inline-flex'}}><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 3 20 6v5c0 5.25-3.4 8.1-8 10-4.6-1.9-8-4.75-8-10V6l8-3Z"/><path d="m9 12 2 2 4-5"/></svg></span><span>Akses terenkripsi PBKDF2 & token sesi</span></li>
+            </ul>
+            <Link to="/" className="btn btn-outline-light" style={{ alignSelf: "flex-start", marginTop: 8 }}>
+              <span>← Kembali ke Customer Version</span>
+            </Link>
+          </aside>
 
-        <p className="muted owner-auth-desc">
-          {mode === "register"
-            ? "Pendaftaran hanya untuk penerima undangan Main Owner. Masukkan kode undangan untuk membuat akun Staff."
-            : "Masuk menggunakan email atau username dan kata sandi akun yang terdaftar."}
-        </p>
+          <div className="card auth-card owner-auth-card">
+            <div className="auth-card-head">
+              <span className="eyebrow">OWNER PORTAL</span>
+              <h1>{mode === "register" ? "DAFTAR AKUN STAFF" : "MASUK KE OWNER PORTAL"}</h1>
+              <p className="muted small">
+                {mode === "register"
+                  ? "Pendaftaran hanya untuk penerima undangan Main Owner. Masukkan kode undangan untuk membuat akun Staff."
+                  : "Masuk menggunakan email atau username dan kata sandi akun yang terdaftar."}
+              </p>
+            </div>
 
         <div className="owner-auth-tabs" role="tablist" aria-label="Pilih mode autentikasi">
           <button
@@ -478,6 +494,8 @@ export function OwnerLoginPage() {
               ← Kembali ke Halaman Customer
             </Link>
           </div>
+        </div>
+      </div>
         </div>
       </div>
     </div>

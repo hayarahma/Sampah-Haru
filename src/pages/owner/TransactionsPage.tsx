@@ -216,7 +216,7 @@ export function TransactionsPage() {
       {freshIds.length > 0 && (
         <div className="note note-success transaction-alert">
           <span>
-            🔔 <strong>{freshIds.length} transaksi baru</strong> masuk dari laman customer.
+            <strong>{freshIds.length} transaksi baru</strong> masuk dari laman customer.
             Status, pesanan, pembayaran, dan keterangan sudah ditampilkan di tabel.
           </span>
           <button type="button" onClick={() => setFreshIds([])}>
@@ -227,7 +227,7 @@ export function TransactionsPage() {
 
       {message && (
         <div className="note note-success transaction-alert">
-          <span>✅ {message}</span>
+          <span>{message}</span>
           <button type="button" onClick={() => setMessage("")}>
             Tutup
           </button>

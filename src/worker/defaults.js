@@ -1,5 +1,5 @@
 // Nilai template untuk tenant baru. Disalin dari data seed lama agar UI tidak berubah.
-export const DEFAULT_WHATSAPP_NUMBER = "082313743980";
+export const DEFAULT_WHATSAPP_NUMBER = "087749501407";
 
 export const flexSettingsSections = [
   [
