@@ -14,6 +14,7 @@
     "data:export": "node scripts/export-legacy-data.mjs",
     "worker:dev": "wrangler dev --config wrangler.api.toml --local",
     "worker:deploy": "wrangler deploy --config wrangler.api.toml",
+    "worker:deploy:no-r2": "wrangler deploy --config wrangler.api.no-r2.toml",
     "pages:deploy": "wrangler pages deploy dist --project-name sampaharu-web"
   },
   "dependencies": {
@@ -30,6 +31,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "concurrently": "^9.1.0",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "^5.4.11",
+    "wrangler": "^4.173.1"
   }
 }

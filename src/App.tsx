@@ -3,6 +3,8 @@ import { CustomerLayout } from "./components/CustomerLayout";
 import { OwnerLayout } from "./components/OwnerLayout";
 import { WelcomePage } from "./pages/WelcomePage";
 import { OwnerLoginPage } from "./pages/OwnerLoginPage";
+import { OwnerRegisterPage } from "./pages/OwnerRegisterPage";
+import { OwnerPendingApprovalPage } from "./pages/OwnerPendingApprovalPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { HomePage } from "./pages/customer/HomePage";
 import { ProductDetailPage } from "./pages/customer/ProductDetailPage";
@@ -64,6 +66,8 @@ export default function App() {
       <Routes>
         <Route path="/welcome" element={<WelcomePage />} />
         <Route path="/owner/login" element={<OwnerLoginPage />} />
+        <Route path="/owner/register" element={<OwnerRegisterPage />} />
+        <Route path="/owner/pending-approval" element={<OwnerPendingApprovalPage />} />
         <Route path="/owner-demo/*" element={<OwnerDemoWrapper />} />
 
         <Route path="/" element={<CustomerLayout />}>

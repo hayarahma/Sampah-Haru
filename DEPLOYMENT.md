@@ -17,13 +17,16 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 ## 1. Pemeriksaan lokal yang sudah dilakukan
 
 - `npm run build` — build frontend tanpa mengubah UI/UX.
-- `npm run worker:test` — 161 pemeriksaan terhadap Worker API:
+- `npm run worker:test` — 201 pemeriksaan terhadap Worker API:
   - 21 endpoint lama;
   - checkout, pembayaran dummy, potong stok otomatis, resep;
   - CRUD produk, stok, PO, reseller, halaman, dan pengaturan;
   - login Owner via email/username, sesi, dan pencabutan token;
   - model akun maksimal 5 (1 Main Owner + 4 Staff), izin Staff, reset password, dan proteksi role;
-  - undangan Staff sekali pakai; pendaftaran publik Owner nonaktif secara default;
+  - undangan Staff sekali pakai; pendaftaran publik menghasilkan permintaan pending;
+  - approval/penolakan hanya Main Owner; akun pending/rejected tidak bisa login;
+  - batas 5 akun aktif dan slot yang kembali setelah akun dinonaktifkan;
+  - login/sesi/dashboard/akun tetap berjalan tanpa binding R2;
   - autentikasi customer (register, login, sesi, order, logout);
   - isolasi dua tenant;
   - unggah dan baca aset R2.
@@ -40,11 +43,13 @@ Backend Express + SQLite lama **tidak dihapus**. File `server/data/sampaharu.db`
 | `migrations/0004_owner_main_role.sql` | Additive: penanda Main Owner (`tenant_members.is_main`). |
 | `migrations/0005_owner_username.sql` | Additive: kolom `users.username` untuk login email/username. |
 | `migrations/0006_owner_staff_permissions.sql` | Additive: izin Staff, tabel undangan, dan trigger batas 5 akun aktif. |
+| `migrations/0007_owner_registration_requests.sql` | Additive: permintaan pendaftaran publik yang menunggu persetujuan Main Owner. |
 | `seed/tenant-sampaharu.sql` | Seed tenant pertama dan `tenant_settings`. Terpisah dari migration. |
 | `import/sampaharu-data.sql` | Data lama Sampaharu dengan `tenant_id='sampaharu'` di 9 tabel. |
 | `src/worker/index.js` | Worker API dengan 21 endpoint lama + aset R2 + logout. |
 | `src/worker/*.js` | Helper D1, auth Web Crypto, mapping respons lama, bootstrap, dan R2. |
 | `wrangler.api.toml` | Konfigurasi Worker: binding `DB`, binding `ASSETS`, `migrations_dir`. |
+| `wrangler.api.no-r2.toml` | Deploy Worker tanpa R2 saat bucket belum tersedia; auth/akun tetap penuh. |
 | `wrangler.toml` | Konfigurasi output Cloudflare Pages. |
 | `scripts/create-owner.mjs` | Membuat user Owner dan `tenant_members` tanpa menampilkan kata sandi. |
 | `scripts/create-tenant.mjs` | Membuat tenant baru beserta akun Owner dan data awal. |
@@ -129,7 +134,27 @@ node scripts/create-owner.mjs sampaharu owner@sampaharu.co --username=owner
 
 Kata sandi diminta secara interaktif, minimal 12 karakter, dan hanya disimpan sebagai hash PBKDF2 di D1. Akun pertama pada tenant otomatis menjadi **Main Owner**; akun berikutnya dibuat sebagai **Staff**. Tambahkan `--local` untuk D1 lokal atau `--reset-password` jika memang ingin mengganti password akun yang sudah ada tanpa menghapus membership/sesi lain.
 
-Setelah login, Main Owner membuat Staff dan kode undangan dari menu **Akun Owner**. Jangan mengaktifkan `OWNER_PUBLIC_REGISTRATION` kecuali benar-benar diperlukan.
+Setelah login, Main Owner dapat:
+- menambah Staff langsung dari menu **Akun Owner**;
+- membuat kode undangan sekali pakai;
+- membuka **Permintaan Pendaftaran Akun** untuk menyetujui/menolak pendaftar dari `/owner/register`.
+
+Pendaftaran publik (`OWNER_PUBLIC_REGISTRATION=true`) hanya menyimpan permintaan **pending**: tidak ada user aktif, tidak ada session, dan tidak ada akses dashboard sebelum Main Owner menyetujui. Pendaftar memakai kata sandinya sendiri yang disimpan sebagai hash PBKDF2.
+
+### 3.5b Deploy Worker tanpa R2 (blocker R2)
+
+Jika R2 belum diaktifkan / bucket `sampaharu-assets` belum ada, deploy memakai konfigurasi tanpa binding `ASSETS`:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run worker:deploy:no-r2
+```
+
+Login, session, registrasi, approval, manajemen akun, dan dashboard tetap berfungsi. Endpoint yang butuh gambar mengembalikan `503` dengan `code: "R2_UNAVAILABLE"` dan pesan jelas; tidak ada mock penyimpanan. Setelah R2 aktif:
+
+```bash
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npx wrangler r2 bucket create sampaharu-assets
+CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run worker:deploy
+```
 
 ### 3.6 Deploy Worker
 
@@ -205,11 +230,12 @@ Tanpa tindakan akun Cloudflare ini, link final belum bisa memakai domain sendiri
 - Maksimal 5 akun aktif per tenant ditegakkan oleh guard SQL dan trigger D1; Main Owner tidak dapat dihapus dan hanya boleh ada satu.
 - Izin Staff (transaksi, produk, resep, stok, analisis, restock, laporan, pengaturan, menu, fleksibel) divalidasi di backend, termasuk data yang dikembalikan `/api/owner/bootstrap` dan akses unggah aset.
 - Undangan Staff disimpan sebagai hash SHA-256, sekali pakai, dan memiliki masa berlaku.
+- Permintaan pendaftaran publik disimpan sebagai hash PBKDF2 yang sama dengan aplikasi, hanya diproses oleh Main Owner, dan tidak pernah mendapat session sebelum persetujuan.
 - Semua query bisnis memakai `tenant_id`.
 - Gambar lama Sampaharu tetap memakai path `/images/products/...` dari Pages.
 - Gambar baru disimpan di R2 dengan kunci `tenants/<tenant_id>/products/...`.
 - Pembayaran masih dummy. Webhook belum terhubung ke gateway sungguhan.
-- Commit lokal tersedia (`59a34b2`, `3bf263a`, `c925734`); push ke `origin/main` masih menunggu persetujuan karena dapat memicu build/deploy Pages otomatis.
+- Status Git dan commit mengikuti `git status` terbaru; jangan meng-commit backup, secret, atau kata sandi.
 
 ## 7. Akses Cloudflare dan otorisasi pemilik
 

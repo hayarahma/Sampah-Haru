@@ -73,6 +73,26 @@ export async function ensureRuntimeSchema(db) {
       created_at INTEGER NOT NULL)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_invites_code ON owner_invites(code_hash)`,
     `CREATE INDEX IF NOT EXISTS idx_owner_invites_tenant ON owner_invites(tenant_id,expires_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS owner_registration_requests (
+       id TEXT PRIMARY KEY,
+       tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+       name TEXT NOT NULL,
+       email TEXT NOT NULL COLLATE NOCASE,
+       username TEXT NOT NULL COLLATE NOCASE,
+       password_hash TEXT NOT NULL,
+       requested_permissions TEXT NOT NULL DEFAULT '[]',
+       status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','approved','rejected')),
+       reviewed_by TEXT,
+       reviewed_at INTEGER,
+       review_note TEXT NOT NULL DEFAULT '',
+       created_at INTEGER NOT NULL,
+       updated_at INTEGER NOT NULL)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_registration_pending_email
+       ON owner_registration_requests(tenant_id,email) WHERE status = 'pending'`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_owner_registration_pending_username
+       ON owner_registration_requests(tenant_id,username) WHERE status = 'pending'`,
+    `CREATE INDEX IF NOT EXISTS idx_owner_registration_tenant_status
+       ON owner_registration_requests(tenant_id,status,created_at DESC)`,
   ];
   for (const sql of statements) await d1Try(db, sql);
   const alters = [

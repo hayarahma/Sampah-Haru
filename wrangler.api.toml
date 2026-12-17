@@ -34,7 +34,8 @@ PAYMENT_MODE = "dummy"
 PLATFORM_DOMAIN = ""
 CORS_ORIGIN = "https://sampaharu-web.pages.dev"
 VITE_WHATSAPP_NUMBER = ""
-# Pendaftaran publik Owner sengaja dimatikan. Akun Owner dibuat oleh Main Owner
-# (menu Akun Owner) atau scripts/create-owner.mjs. Set "true" hanya jika Anda
-# memang ingin membuka pendaftaran mandiri.
-OWNER_PUBLIC_REGISTRATION = "false"
+# Pendaftaran publik dibuka sebagai PERMINTAAN yang harus disetujui Main Owner.
+# Pendaftar tidak mendapat session/akses dashboard sebelum persetujuan.
+# Main Owner juga bisa tetap membuat akun langsung lewat menu Akun Owner atau
+# scripts/create-owner.mjs.
+OWNER_PUBLIC_REGISTRATION = "true"

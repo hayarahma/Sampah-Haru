@@ -275,12 +275,14 @@ export async function getOwnerRegistrationStatus() {
   return api<{
     canRegister: boolean;
     publicRegistration?: boolean;
+    approvalRequired?: boolean;
     adminManaged?: boolean;
     inviteRequired?: boolean;
     maxOwners: number;
     activeCount?: number;
     slotsLeft?: number;
     hasOwner?: boolean;
+    pendingCount?: number;
   }>("/owner/registration-status");
 }
 
@@ -315,18 +317,76 @@ export async function registerOwnerWithInvite(payload: {
   return data;
 }
 
-export async function registerOwner(name: string, email: string, password: string) {
-  const data = await api<{ token: string; demo?: boolean; email?: string; name?: string; isMain?: boolean }>("/owner/register", {
+export type OwnerRegistrationRequestResult = {
+  ok: boolean;
+  status: "pending";
+  message?: string;
+};
+
+// Pendaftaran publik selalu menghasilkan permintaan pending. Tidak ada token
+// yang disimpan sebelum Main Owner menyetujui akun.
+export async function registerOwnerRequest(payload: {
+  name: string;
+  email: string;
+  username: string;
+  password: string;
+}) {
+  return api<OwnerRegistrationRequestResult>("/owner/register", {
     method: "POST",
-    body: JSON.stringify({ name, email, password }),
+    body: JSON.stringify(payload),
   });
-  setOwnerToken(data.token);
-  return data;
+}
+
+/** @deprecated Gunakan registerOwnerRequest; tetap dipertahankan untuk kompatibilitas. */
+export async function registerOwner(name: string, email: string, password: string) {
+  return registerOwnerRequest({ name, email, username: "", password });
 }
 
 export async function registerFirstOwner(email: string, password: string) {
-  // backward compat
+  // backward compat: sekarang tetap butuh persetujuan Main Owner.
   return registerOwner("Owner", email, password);
+}
+
+export type OwnerRegistrationRequest = {
+  id: string;
+  name: string;
+  email: string;
+  username: string;
+  permissions: string[];
+  status: "pending" | "approved" | "rejected";
+  reviewNote: string;
+  reviewedAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+};
+
+export type OwnerRegistrationRequestsState = {
+  requests: OwnerRegistrationRequest[];
+  pendingCount: number;
+  activeCount: number;
+  maxOwners: number;
+};
+
+export async function listOwnerRegistrationRequests() {
+  return api<OwnerRegistrationRequestsState>("/owner/registration-requests");
+}
+
+export async function approveOwnerRegistrationRequest(id: string, permissions: string[]) {
+  return api<{
+    ok: boolean;
+    status: "approved";
+    account?: { id: string; email: string; username: string; name: string; permissions: string[] };
+  }>(`/owner/registration-requests/${encodeURIComponent(id)}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ permissions }),
+  });
+}
+
+export async function rejectOwnerRegistrationRequest(id: string, note = "") {
+  return api<{ ok: boolean; status: "rejected" }>(
+    `/owner/registration-requests/${encodeURIComponent(id)}/reject`,
+    { method: "POST", body: JSON.stringify({ note }) },
+  );
 }
 
 export async function listOwnerAccounts() {

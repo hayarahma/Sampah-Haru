@@ -268,8 +268,9 @@ export function OwnerLoginPage() {
 
         {mode === "register" && !inviteCode.trim() && (
           <div className="note" style={{ marginBottom: 14 }}>
-            Pendaftaran publik dinonaktifkan. <strong>Hubungi Main Owner untuk mendapatkan akses</strong> dan
-            salin kode undangan yang diberikan.
+            Anda dapat mengajukan akun tanpa undangan melalui{" "}
+            <Link to="/owner/register">halaman pendaftaran</Link>. Permintaan harus disetujui Main Owner
+            sebelum akun dapat login. Jika sudah memiliki kode undangan, isi kolom di bawah ini.
           </div>
         )}
 
@@ -466,9 +467,8 @@ export function OwnerLoginPage() {
 
         <div className="owner-auth-foot">
           <p className="small muted">
-            {mode === "register"
-              ? "Belum punya undangan? Hubungi Main Owner untuk mendapatkan akses."
-              : "Lupa kata sandi atau butuh akun baru? Hubungi Main Owner untuk pengaturan akun."}
+            {mode === "register" ? "Tanpa kode undangan? " : "Belum punya akun? "}
+            <Link to="/owner/register">Ajukan pendaftaran akun</Link> — menunggu persetujuan Main Owner.
           </p>
           <Link to="/owner-demo" className="btn btn-small" style={{ marginBottom: 10, display: "inline-flex" }}>
             Lihat Demo Owner (Data Dummy)

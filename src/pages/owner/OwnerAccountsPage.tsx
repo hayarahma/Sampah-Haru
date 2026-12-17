@@ -2,17 +2,21 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Card, PageHeader, StatusBadge } from "../../components/ui";
 import {
   addOwnerAccount,
+  approveOwnerRegistrationRequest,
   changeOwnerPassword,
   createOwnerInvite,
   deleteOwnerAccount,
   isDemoOwnerMode,
   listOwnerAccounts,
   listOwnerInvites,
+  listOwnerRegistrationRequests,
+  rejectOwnerRegistrationRequest,
   revokeOwnerInvite,
   updateOwnerAccount,
   type OwnerAccount,
   type OwnerAccountsState,
   type OwnerInvite,
+  type OwnerRegistrationRequest,
 } from "../../context/AppContext";
 
 const PERMISSION_OPTIONS: Array<{ key: string; label: string; description: string }> = [
@@ -173,6 +177,14 @@ export function OwnerAccountsPage() {
   const [createdInvite, setCreatedInvite] = useState<{ code: string; expiresAt: number } | null>(null);
   const [copied, setCopied] = useState(false);
 
+  const [requests, setRequests] = useState<OwnerRegistrationRequest[]>([]);
+  const [pendingCount, setPendingCount] = useState(0);
+  const [reviewing, setReviewing] = useState<OwnerRegistrationRequest | null>(null);
+  const [reviewAction, setReviewAction] = useState<"approve" | "reject">("approve");
+  const [reviewPermissions, setReviewPermissions] = useState<string[]>(DEFAULT_PERMISSIONS);
+  const [rejectNote, setRejectNote] = useState("");
+  const [reviewingBusy, setReviewingBusy] = useState(false);
+
   const demoMode = isDemoOwnerMode();
   const load = async () => {
     setLoading(true);
@@ -189,6 +201,15 @@ export function OwnerAccountsPage() {
         await listOwnerInvites()
           .then((listing) => setInvites(listing.invites))
           .catch(() => setInvites([]));
+        await listOwnerRegistrationRequests()
+          .then((listing) => {
+            setRequests(listing.requests);
+            setPendingCount(listing.pendingCount);
+          })
+          .catch(() => {
+            setRequests([]);
+            setPendingCount(0);
+          });
       }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Gagal memuat akun.");
@@ -394,6 +415,49 @@ export function OwnerAccountsPage() {
     }
   };
 
+  const startReview = (request: OwnerRegistrationRequest, action: "approve" | "reject") => {
+    setReviewing(request);
+    setReviewAction(action);
+    setReviewPermissions(request.permissions?.length ? request.permissions : DEFAULT_PERMISSIONS);
+    setRejectNote("");
+    setMessage("");
+    setError("");
+  };
+
+  const submitReview = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!reviewing) return;
+    setMessage("");
+    setError("");
+    if (demoMode) {
+      setError("Mode demo: persetujuan dinonaktifkan.");
+      return;
+    }
+    if (!isMain) {
+      setError("Hanya Main Owner yang dapat menyetujui atau menolak pendaftaran.");
+      return;
+    }
+    setReviewingBusy(true);
+    try {
+      if (reviewAction === "approve") {
+        const result = await approveOwnerRegistrationRequest(reviewing.id, reviewPermissions);
+        setMessage(`Akun ${result.account?.email || reviewing.email} disetujui dan dapat login dengan kata sandinya sendiri.`);
+      } else {
+        await rejectOwnerRegistrationRequest(reviewing.id, rejectNote.trim());
+        setMessage(`Pendaftaran ${reviewing.email} ditolak. Akun tidak dapat login.`);
+      }
+      setState(await listOwnerAccounts());
+      const listing = await listOwnerRegistrationRequests();
+      setRequests(listing.requests);
+      setPendingCount(listing.pendingCount);
+      setReviewing(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "Gagal memproses pendaftaran.");
+    } finally {
+      setReviewingBusy(false);
+    }
+  };
+
   const submitInvite = async (event: FormEvent) => {
     event.preventDefault();
     setMessage("");
@@ -473,7 +537,142 @@ export function OwnerAccountsPage() {
       {message && <div className="note note-success" style={{ marginBottom: 16 }}>{message}</div>}
       {error && <div className="note note-danger" style={{ marginBottom: 16 }}>{error}</div>}
 
-      <div className={isMain ? "grid-2" : "stack"}>
+      {isMain && (
+        <Card
+          title="Permintaan Pendaftaran Akun"
+          action={<StatusBadge status={`${pendingCount} menunggu`} />}
+        >
+          {loading ? (
+            <p className="muted">Memuat permintaan...</p>
+          ) : requests.length === 0 ? (
+            <p className="muted">
+              Belum ada permintaan pendaftaran. Calon Staff dapat mengajukan akun melalui halaman{" "}
+              <strong>/owner/register</strong>; permintaannya akan muncul di sini.
+            </p>
+          ) : (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Pendaftar</th>
+                    <th>Email</th>
+                    <th>Username</th>
+                    <th>Status</th>
+                    <th>Diajukan</th>
+                    <th>Aksi</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {requests.map((request) => (
+                    <tr key={request.id}>
+                      <td><strong>{request.name}</strong></td>
+                      <td>{request.email}</td>
+                      <td>{request.username}</td>
+                      <td>
+                        <span className={`badge ${
+                          request.status === "pending"
+                            ? "badge-warn"
+                            : request.status === "approved"
+                              ? "badge-ok"
+                              : "badge-neutral"
+                        }`}>
+                          {request.status === "pending"
+                            ? "Menunggu"
+                            : request.status === "approved"
+                              ? "Disetujui"
+                              : "Ditolak"}
+                        </span>
+                        {request.reviewNote && <div className="small muted">{request.reviewNote}</div>}
+                      </td>
+                      <td className="small muted">{formatDateTime(request.createdAt)}</td>
+                      <td>
+                        {request.status === "pending" ? (
+                          <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                            <button
+                              type="button"
+                              className="btn btn-small btn-primary"
+                              disabled={capacityFull}
+                              onClick={() => startReview(request, "approve")}
+                            >
+                              Setujui
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-small btn-danger"
+                              onClick={() => startReview(request, "reject")}
+                            >
+                              Tolak
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="small muted">-</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {capacityFull && pendingCount > 0 && (
+            <p className="small muted" style={{ marginTop: 10 }}>
+              Kuota 5 akun aktif sudah penuh. Nonaktifkan atau hapus Staff sebelum menyetujui permintaan.
+            </p>
+          )}
+          {reviewing && (
+            <form
+              onSubmit={submitReview}
+              style={{ marginTop: 16, borderTop: "1px solid rgba(0,0,0,.08)", paddingTop: 16 }}
+            >
+              <h4>
+                {reviewAction === "approve" ? "Setujui" : "Tolak"} pendaftaran {reviewing.email}
+              </h4>
+              {reviewAction === "approve" ? (
+                <div className="field">
+                  <label>Hak Akses Staff Saat Disetujui</label>
+                  <PermissionPicker
+                    value={reviewPermissions}
+                    onChange={setReviewPermissions}
+                    disabled={reviewingBusy}
+                  />
+                  <p className="small muted">
+                    Kata sandi tetap menjadi milik pendaftar. Akun dibuat server hanya setelah persetujuan.
+                  </p>
+                </div>
+              ) : (
+                <div className="field">
+                  <label htmlFor="reject-note">Alasan Penolakan (opsional)</label>
+                  <input
+                    id="reject-note"
+                    value={rejectNote}
+                    onChange={(e) => setRejectNote(e.target.value)}
+                    placeholder="Alasan singkat"
+                    disabled={reviewingBusy}
+                  />
+                </div>
+              )}
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="submit"
+                  className={`btn btn-small ${reviewAction === "approve" ? "btn-primary" : "btn-danger"}`}
+                  disabled={reviewingBusy}
+                >
+                  {reviewingBusy
+                    ? "Memproses..."
+                    : reviewAction === "approve"
+                      ? "Konfirmasi Setujui"
+                      : "Konfirmasi Tolak"}
+                </button>
+                <button type="button" className="btn btn-small" onClick={() => setReviewing(null)} disabled={reviewingBusy}>
+                  Batal
+                </button>
+              </div>
+            </form>
+          )}
+        </Card>
+      )}
+
+      <div className={isMain ? "grid-2" : "stack"} style={{ marginTop: 16 }}>
         <Card title="Daftar Akun">
           {loading ? (
             <p className="muted">Memuat akun...</p>

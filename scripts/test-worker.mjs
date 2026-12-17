@@ -89,7 +89,7 @@ db.exec(read("migrations/0001_initial_schema.sql"));
 db.exec(read("seed/tenant-sampaharu.sql"));
 db.exec(read("import/sampaharu-data.sql"));
 // Apply safe additive migrations (same as production would). Ignore duplicate-column errors for idempotency.
-for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql", "migrations/0005_owner_username.sql", "migrations/0006_owner_staff_permissions.sql"]) {
+for (const mig of ["migrations/0002_customer_auth_and_snapshots.sql", "migrations/0003_qris_manual_payment.sql", "migrations/0004_owner_main_role.sql", "migrations/0005_owner_username.sql", "migrations/0006_owner_staff_permissions.sql", "migrations/0007_owner_registration_requests.sql"]) {
   const sql = read(mig);
   for (const stmt of sql.split(/;\s*\n/).map(x=>x.trim()).filter(Boolean)) {
     try { db.exec(stmt); } catch (e) {
@@ -633,12 +633,12 @@ check(result.status === 200 && result.data.owners.length === 1 && result.data.ma
 const ownerC1Id = result.data.owners[0].id;
 check(result.data.owners[0].isCurrent === true && result.data.owners[0].isMain === true, "akun pertama adalah Main Owner & current");
 
-// register publik owner kedua (langsung aktif)
-result = await call("/api/owner/register", {
-  origin: originC, method: "POST",
+// Akun tambahan dibuat Main Owner; pendaftaran publik hanya menghasilkan pending.
+result = await call("/api/owner/accounts", {
+  origin: originC, token: tokenC1, method: "POST",
   body: { name: "Owner Dua", email: "c2@c.test", password: "Password2!" },
 });
-check(result.status === 201 && result.data.token && result.data.isMain === false, "register owner kedua langsung aktif");
+check(result.status === 201 && result.data.activeCount === 2, "Main Owner menambah akun kedua langsung aktif");
 
 // login owner kedua
 result = await call("/api/owner/login", { origin: originC, method: "POST", body: { email: "c2@c.test", password: "Password2!" } });
@@ -653,38 +653,39 @@ check(result.status === 403, "owner biasa tidak bisa edit Main Owner/akun lain")
 result = await call(`/api/owner/accounts/${encodeURIComponent(ownerC1Id)}`, { origin: originC, token: tokenC2, method: "DELETE" });
 check(result.status === 403, "owner biasa tidak bisa hapus Main Owner/akun lain");
 
-// lanjut daftar sampai 5 akun (2 via register publik, 1 lagi via Main Owner / concurrency)
-result = await call("/api/owner/register", { origin: originC, method: "POST", body: { name: "Owner 3", email: "c3@c.test", password: "Password3!" } });
-check(result.status === 201 && result.data.isMain === false, "daftar owner ketiga langsung aktif & bukan Main Owner");
-result = await call("/api/owner/register", { origin: originC, method: "POST", body: { name: "Owner 4", email: "c4@c.test", password: "Password4!" } });
-check(result.status === 201 && result.data.isMain === false, "daftar owner keempat langsung aktif");
+// lanjut sampai 5 akun, seluruhnya dibuat Main Owner
+result = await call("/api/owner/accounts", { origin: originC, token: tokenC1, method: "POST", body: { name: "Owner 3", email: "c3@c.test", password: "Password3!" } });
+check(result.status === 201 && result.data.activeCount === 3, "akun ketiga langsung aktif");
+result = await call("/api/owner/accounts", { origin: originC, token: tokenC1, method: "POST", body: { name: "Owner 4", email: "c4@c.test", password: "Password4!" } });
+check(result.status === 201 && result.data.activeCount === 4, "akun keempat langsung aktif");
 
-// dua pendaftaran bersamaan saat sudah 4 akun -> maksimal hanya 1 yang berhasil (total tetap 5)
+// dua penambahan bersamaan saat sudah 4 akun -> maksimal hanya 1 yang berhasil (total tetap 5)
 const [raceA, raceB] = await Promise.all([
-  call("/api/owner/register", { origin: originC, method: "POST", body: { name: "Race 5A", email: "race5a@c.test", password: "Password5A!" } }),
-  call("/api/owner/register", { origin: originC, method: "POST", body: { name: "Race 5B", email: "race5b@c.test", password: "Password5B!" } }),
+  call("/api/owner/accounts", { origin: originC, token: tokenC1, method: "POST", body: { name: "Race 5A", email: "race5a@c.test", password: "Password5A!" } }),
+  call("/api/owner/accounts", { origin: originC, token: tokenC1, method: "POST", body: { name: "Race 5B", email: "race5b@c.test", password: "Password5B!" } }),
 ]);
 const raceStatuses = [raceA.status, raceB.status].sort();
-check(raceStatuses[0] === 201 && raceStatuses[1] === 409, "dua pendaftaran bersamaan di slot ke-5 hanya 1 berhasil dan 1 ditolak");
+check(raceStatuses[0] === 201 && raceStatuses[1] === 409, "dua penambahan bersamaan di slot ke-5 hanya 1 berhasil dan 1 ditolak");
 const activeC = db.prepare("SELECT COUNT(*) AS n FROM tenant_members WHERE tenant_id = ? AND status = 'active'").get("tenantc").n;
 check(activeC === 5, "total akun owner aktif tidak melebihi 5 setelah pendaftaran bersamaan");
 
 // pendaftaran ke-6 ditolak
 result = await call("/api/owner/register", {
   origin: originC, method: "POST",
-  body: { name: "Keenam", email: "c6@c.test", password: "Password6!" },
+  body: { name: "Keenam", email: "c6@c.test", username: "c6user", password: "Password6!" },
 });
-check(result.status === 409, "pendaftaran akun ke-6 ditolak (max 5)");
+check(result.status === 409, "permintaan pendaftaran publik ke-6 ditolak (max 5)");
 
 // tenant lain tidak ikut terhitung kuota tenantc
 db.prepare(`INSERT INTO tenants (id, slug, name, custom_domain, status, plan, created_at, updated_at) VALUES (?, ?, ?, NULL, 'active', 'starter', ?, 0)`).run("tenantd", "tenantd", "Kopi D", now);
 db.prepare(`INSERT INTO tenant_settings (tenant_id, brand_name, whatsapp_number, payment_mode, updated_at) VALUES (?, ?, ?, 'dummy', 0)`).run("tenantd", "Kopi D", "081200000002");
 const originD = "https://tenantd.sampaharu.test";
 const [dRace1, dRace2] = await Promise.all([
-  call("/api/owner/register", { origin: originD, method: "POST", body: { name: "D1", email: "d1@d.test", password: "PasswordD1!" } }),
-  call("/api/owner/register", { origin: originD, method: "POST", body: { name: "D2", email: "d2@d.test", password: "PasswordD2!" } }),
+  call("/api/owner/register-first", { origin: originD, method: "POST", body: { name: "D1", email: "d1@d.test", password: "PasswordD1!" } }),
+  call("/api/owner/register-first", { origin: originD, method: "POST", body: { name: "D2", email: "d2@d.test", password: "PasswordD2!" } }),
 ]);
-check(dRace1.status === 201 && dRace2.status === 201, "kuota tenant lain terpisah & dua pendaftaran awal bersamaan sukses");
+const dStatuses = [dRace1.status, dRace2.status].sort();
+check(dStatuses[0] === 201 && dStatuses[1] === 409, "kuota tenant lain terpisah & pendaftaran pertama bersamaan hanya menghasilkan 1 Main Owner");
 const mainCountD = db.prepare("SELECT COUNT(*) AS n FROM tenant_members WHERE tenant_id = ? AND status = 'active' AND is_main = 1").get("tenantd").n;
 check(mainCountD === 1, "dua pendaftaran bersamaan di tenant baru hanya menghasilkan tepat 1 Main Owner");
 
@@ -1051,5 +1052,196 @@ check(result.status === 200 && result.data.order.paymentProofStatus === "rejecte
 result = await call(`/api/orders/${encodeURIComponent(qrisOrder2)}/payment-proof`, { origin: originA, method: "POST", body: { dataBase64: proof, contentType: "image/png", phone: "081288887777" } });
 check(result.status === 200 && result.data.order.paymentProofStatus === "pending", "Customer bisa upload ulang setelah ditolak");
 
+// --- Pendaftaran publik -> persetujuan Main Owner ---
+result = await call("/api/owner/registration-status", { origin: originA });
+check(result.status === 200 && result.data.approvalRequired === true, "reg-status: persetujuan Main Owner wajib");
+
+const applicantPassword = "PasswordApplicant1!";
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Calon Staff Satu", email: "calon1@sampaharu.test", username: "calon1", password: applicantPassword },
+});
+check(
+  result.status === 201 && result.data.status === "pending" && !result.data.token,
+  "register publik menjadi pending tanpa token/session",
+);
+const requestId1 = db.prepare("SELECT id FROM owner_registration_requests WHERE email=?").get("calon1@sampaharu.test")?.id;
+check(Boolean(requestId1), "permintaan pendaftaran tersimpan di database");
+
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Duplikat", email: "CALON1@sampaharu.test", username: "calon1", password: applicantPassword },
+});
+check(result.status === 409, "email/username pending duplikat ditolak");
+
+result = await call("/api/owner/login", {
+  origin: originA, method: "POST",
+  body: { identifier: "calon1", password: applicantPassword },
+});
+check(result.status === 403 && /menunggu/i.test(result.data.error || ""), "akun pending tidak bisa login");
+result = await call("/api/owner/session", { origin: originA });
+check(result.status === 401, "tanpa sesi akun pending tidak bisa membuka dashboard");
+result = await call("/api/owner/bootstrap", { origin: originA });
+check(result.status === 401, "tanpa sesi akun pending tidak bisa mengambil data dashboard");
+
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Calon Staff Dua", email: "calon2@sampaharu.test", username: "calon2", password: applicantPassword },
+});
+const requestId2 = db.prepare("SELECT id FROM owner_registration_requests WHERE email=?").get("calon2@sampaharu.test")?.id;
+check(Boolean(requestId2), "permintaan kedua tersimpan");
+
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Calon Staff Tiga", email: "calon3@sampaharu.test", username: "calon3", password: applicantPassword },
+});
+const requestId3 = db.prepare("SELECT id FROM owner_registration_requests WHERE email=?").get("calon3@sampaharu.test")?.id;
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Calon Staff Empat", email: "calon4@sampaharu.test", username: "calon4", password: applicantPassword },
+});
+const requestId4 = db.prepare("SELECT id FROM owner_registration_requests WHERE email=?").get("calon4@sampaharu.test")?.id;
+check(Boolean(requestId3 && requestId4), "beberapa permintaan pending dapat diajukan");
+
+result = await call("/api/owner/registration-requests", { origin: originA, token: tokenA });
+check(
+  result.status === 200 && result.data.requests.some((item) => item.id === requestId1) && result.data.pendingCount === 4,
+  "Main Owner melihat seluruh permintaan pendaftaran",
+);
+
+result = await call("/api/owner/login", {
+  origin: originA, method: "POST",
+  body: { identifier: "staff-a@example.test", password: staffPassword },
+});
+const tokenStaffReview = result.data.token;
+check(result.status === 200, "staff masuk kembali untuk uji otorisasi");
+result = await call("/api/owner/registration-requests", { origin: originA, token: tokenStaffReview });
+check(result.status === 403, "staff tidak bisa melihat permintaan pendaftaran");
+result = await call(`/api/owner/registration-requests/${requestId1}/approve`, {
+  origin: originA, token: tokenStaffReview, method: "POST", body: { permissions: ["transactions"] },
+});
+check(result.status === 403, "staff tidak bisa menyetujui pendaftaran");
+result = await call(`/api/owner/registration-requests/${requestId1}/reject`, {
+  origin: originA, token: tokenStaffReview, method: "POST", body: { note: "tidak boleh" },
+});
+check(result.status === 403, "staff tidak bisa menolak pendaftaran");
+result = await call(`/api/owner/accounts/user-a`, {
+  origin: originA, token: tokenStaffReview, method: "PATCH",
+  body: { name: "Owner A", email: "owner-a@example.test", permissions: [] },
+});
+check(result.status === 403, "staff tidak bisa mengubah permission Main Owner");
+
+result = await call(`/api/owner/registration-requests/${requestId1}/approve`, {
+  origin: originA, token: tokenA, method: "POST", body: { permissions: ["transactions", "stock"] },
+});
+check(
+  result.status === 200 && result.data.status === "approved" && result.data.account?.email === "calon1@sampaharu.test",
+  "Main Owner menyetujui pendaftaran dan akun dibuat",
+);
+result = await call("/api/owner/login", {
+  origin: originA, method: "POST",
+  body: { identifier: "calon1", password: applicantPassword },
+});
+check(
+  result.status === 200 &&
+    result.data.permissions.length === 2 &&
+    result.data.permissions.includes("transactions") &&
+    result.data.permissions.includes("stock"),
+  "akun yang disetujui login dengan kata sandinya dan izin sesuai persetujuan",
+);
+const tokenApproved = result.data.token;
+result = await call("/api/owner/accounts", { origin: originA, token: tokenApproved });
+check(result.status === 403, "akun yang disetujui bukan Main Owner tidak bisa mengelola akun");
+
+result = await call(`/api/owner/registration-requests/${requestId2}/reject`, {
+  origin: originA, token: tokenA, method: "POST", body: { note: "Data tidak lengkap" },
+});
+check(result.status === 200 && result.data.status === "rejected", "Main Owner menolak pendaftaran");
+result = await call("/api/owner/login", {
+  origin: originA, method: "POST",
+  body: { identifier: "calon2", password: applicantPassword },
+});
+check(result.status === 403 && /ditolak/i.test(result.data.error || ""), "akun yang ditolak tidak bisa login");
+
+// Batas 5 akun aktif ditegakkan server/database, bukan hanya frontend.
+for (const [staffName, staffUser] of [["Staff Kapasitas Empat", "kapasitas4"], ["Staff Kapasitas Lima", "kapasitas5"]]) {
+  result = await call("/api/owner/accounts", {
+    origin: originA, token: tokenA, method: "POST",
+    body: { name: staffName, email: `${staffUser}@sampaharu.test`, username: staffUser, password: "PasswordStaff1!", permissions: ["transactions"] },
+  });
+  check(result.status === 201, `${staffUser} ditambahkan sampai kuota penuh`);
+}
+result = await call("/api/owner/registration-status", { origin: originA });
+check(result.status === 200 && result.data.activeCount === 5 && result.data.slotsLeft === 0, "status menunjukkan 5/5 akun aktif");
+result = await call("/api/owner/register", {
+  origin: originA, method: "POST",
+  body: { name: "Calon Enam", email: "calon6@sampaharu.test", username: "calon6", password: applicantPassword },
+});
+check(result.status === 409, "pendaftaran ditolak ketika sudah 5 akun aktif");
+result = await call(`/api/owner/registration-requests/${requestId3}/approve`, {
+  origin: originA, token: tokenA, method: "POST", body: { permissions: ["transactions"] },
+});
+check(result.status === 409, "persetujuan ditolak ketika sudah 5 akun aktif");
+result = await call("/api/owner/accounts", {
+  origin: originA, token: tokenA, method: "POST",
+  body: { name: "Staff Kapasitas Enam", email: "kapasitas6@sampaharu.test", username: "kapasitas6", password: "PasswordStaff1!", permissions: [] },
+});
+check(result.status === 409, "penambahan akun langsung ditolak ketika sudah 5 akun aktif");
+
+const staff4Id = db.prepare("SELECT id FROM users WHERE username=?").get("kapasitas4")?.id;
+result = await call(`/api/owner/accounts/${staff4Id}`, {
+  origin: originA, token: tokenA, method: "PATCH",
+  body: { name: "Staff Kapasitas Empat", email: "kapasitas4@sampaharu.test", username: "kapasitas4", status: "disabled", permissions: ["transactions"] },
+});
+check(result.status === 200, "Main Owner menonaktifkan Staff sehingga slot kembali");
+result = await call("/api/owner/registration-status", { origin: originA });
+check(result.status === 200 && result.data.activeCount === 4 && result.data.slotsLeft === 1, "slot tersedia kembali setelah akun dinonaktifkan");
+result = await call(`/api/owner/registration-requests/${requestId3}/approve`, {
+  origin: originA, token: tokenA, method: "POST", body: { permissions: ["products"] },
+});
+check(result.status === 200, "permintaan pending disetujui setelah slot tersedia");
+result = await call(`/api/owner/registration-requests/${requestId4}/approve`, {
+  origin: originA, token: tokenA, method: "POST", body: { permissions: ["products"] },
+});
+check(result.status === 409, "persetujuan berikutnya ditolak agar jumlah akun tidak melebihi 5");
+check(
+  db.prepare("SELECT COUNT(*) AS n FROM tenant_members WHERE tenant_id=? AND status='active'").get("sampaharu").n === 5,
+  "database never menyimpan lebih dari 5 anggota aktif",
+);
+
+// R2 bukan prasyarat autentikasi dan manajemen akun.
+const envNoR2 = { ...env, ASSETS: undefined };
+result = await call("/api/owner/login", {
+  origin: originA, env: envNoR2, method: "POST",
+  body: { identifier: "owner-a", password: passwordA },
+});
+check(result.status === 200, "login tetap berfungsi tanpa binding R2");
+result = await call("/api/owner/session", { origin: originA, env: envNoR2, token: tokenA });
+check(result.status === 200, "sesi Owner tetap berfungsi tanpa R2");
+result = await call("/api/owner/accounts", { origin: originA, env: envNoR2, token: tokenA });
+check(result.status === 200, "kelola akun tetap berfungsi tanpa R2");
+result = await call("/api/owner/bootstrap", { origin: originA, env: envNoR2, token: tokenA });
+check(result.status === 200, "dashboard Owner tetap berfungsi tanpa R2");
+result = await call("/api/owner/registration-status", { origin: originA, env: envNoR2 });
+check(result.status === 200, "status pendaftaran tetap berfungsi tanpa R2");
+result = await call("/api/assets", {
+  origin: originA, env: envNoR2, token: tokenA, method: "POST",
+  body: { key: "tanpa-r2.png", base64: "aGVsbG8=", contentType: "image/png" },
+});
+check(result.status === 503 && result.data.code === "R2_UNAVAILABLE", "upload gambar tanpa R2 memberi pesan jelas");
+result = await call("/api/assets/sampaharu/tenants/sampaharu/products/tanpa-r2.png", { origin: originA, env: envNoR2 });
+check(result.status === 503 && result.data.code === "R2_UNAVAILABLE", "baca aset tanpa R2 memberi pesan jelas");
+result = await call("/api/owner/payment-settings", {
+  origin: originA, env: envNoR2, token: tokenA, method: "PUT",
+  body: { qrisImageBase64: "aGVsbG8=", qrisImageContentType: "image/png" },
+});
+check(result.status === 503 && result.data.code === "R2_UNAVAILABLE", "simpan QRIS tanpa R2 memberi pesan jelas");
+
+result = await call("/api/owner/bootstrap", { origin: originA, token: tokenA });
+check(
+  result.status === 200 && result.data.products.length >= 6 && result.data.orders.length > 0,
+  "data bisnis lama tetap utuh setelah seluruh alur akun",
+);
+
 console.log(`Pengujian selesai: ${passed.length} pemeriksaan lulus.`);
-console.log("Termasuk auth owner, isolasi tenant, order/bayar idempotent, stok resep, dan QRIS manual (upload bukti, verifikasi owner, tolak/upload ulang).");
+console.log("Termasuk auth owner, registrasi pending, approval/penolakan Main Owner, batas 5 akun, isolasi tenant, order/bayar idempotent, stok resep, QRIS manual, dan fallback R2.");

@@ -1,0 +1,41 @@
+# Konfigurasi deploy Worker Sampaharu tanpa binding R2.
+#
+# Dipakai sementara sampai bucket R2 `sampaharu-assets` tersedia di akun
+# Cloudflare. Binding D1, secret, dan variabel identik dengan wrangler.api.toml.
+# Karena ASSETS tidak ada, endpoint gambar mengembalikan 503 dengan pesan
+# jelas (R2_UNAVAILABLE). Login, session, registrasi, approval, dan dashboard
+# tetap berfungsi penuh.
+#
+#   CLOUDFLARE_ACCOUNT_ID=d3635affa6df29fda34949fb93c11812 npm run worker:deploy:no-r2
+#
+# Setelah R2 aktif dan bucket dibuat, kembali gunakan `npm run worker:deploy`
+# dengan wrangler.api.toml agar upload gambar aktif kembali.
+
+name = "sampaharu-api"
+compatibility_date = "2026-12-02"
+
+main = "src/worker/index.js"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "sampaharu-db"
+database_id = "30866aaa-44c5-487c-b03e-1542b5753d76"
+
+migrations_dir = "migrations"
+
+# Sengaja tidak ada [[r2_buckets]] di file ini.
+
+[vars]
+DEFAULT_TENANT_ID = "sampaharu"
+PAYMENT_MODE = "dummy"
+PLATFORM_DOMAIN = ""
+CORS_ORIGIN = "https://sampaharu-web.pages.dev"
+VITE_WHATSAPP_NUMBER = ""
+# Pendaftaran publik menghasilkan permintaan yang WAJIB disetujui Main Owner.
+OWNER_PUBLIC_REGISTRATION = "true"

@@ -135,6 +135,20 @@ function permissionError(auth, method, path, cors) {
   );
 }
 
+// R2 hanya dipakai untuk gambar/bukti bayar. Jika binding belum aktif, fitur
+// autentikasi, pendaftaran, approval, dan dashboard tetap berjalan normal.
+function r2UnavailableError(cors) {
+  return json(
+    {
+      error:
+        "Penyimpanan gambar belum tersedia di server (R2 belum diaktifkan). Fitur login, akun, dan transaksi tetap berfungsi; hubungi administrator untuk mengaktifkan upload gambar.",
+      code: "R2_UNAVAILABLE",
+    },
+    503,
+    cors,
+  );
+}
+
 
 
 function rawId(value) {
@@ -332,6 +346,7 @@ export default {
         if (rawKey.includes('/private/')) {
           return json({ error: "Aset tidak ditemukan." }, 404, cors);
         }
+        if (!env.ASSETS) return r2UnavailableError(cors);
         const object = await getR2Asset(env, tenantId, rawKey, { allowPrivate: false });
         if (!object) return json({ error: "Aset tidak ditemukan." }, 404, cors);
         return new Response(object.body, {
@@ -677,6 +692,24 @@ export default {
           ? await d1First(db, "SELECT * FROM users WHERE email = ? COLLATE NOCASE", normalizeEmail(rawIdentifier))
           : await d1First(db, "SELECT * FROM users WHERE username = ? COLLATE NOCASE", normalizeUsername(rawIdentifier));
         if (!user) {
+          // Akun pending/rejected memang belum punya baris users; beri pesan yang
+          // jelas tanpa memberi session dan tanpa membocorkan data pendaftar lain.
+          const requestRow = await d1First(
+            db,
+            `SELECT status FROM owner_registration_requests
+             WHERE tenant_id = ? AND status IN ('pending', 'rejected')
+               AND (email = ? OR username = ?)
+             ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 1`,
+            tenantId,
+            usingEmail ? normalizeEmail(rawIdentifier) : rawIdentifier,
+            normalizeUsername(rawIdentifier),
+          );
+          if (requestRow?.status === "pending") {
+            return json({ error: "Pendaftaran masih menunggu persetujuan Main Owner." }, 403, cors);
+          }
+          if (requestRow?.status === "rejected") {
+            return json({ error: "Pendaftaran ditolak oleh Main Owner. Hubungi Main Owner untuk informasi lebih lanjut." }, 403, cors);
+          }
           return json({ error: usingEmail ? "Email belum terdaftar." : "Username belum terdaftar." }, 404, cors);
         }
         if (user.status !== "active") {
@@ -719,20 +752,27 @@ export default {
         }, 200, cors);
       }
 
-      // 2b. Status pendaftaran Owner (publik default MATI, akun dikelola Main Owner)
+      // 2b. Status pendaftaran Owner. Pendaftaran publik menghasilkan permintaan
+      // yang harus disetujui Main Owner; tidak pernah langsung menjadi akun aktif.
       if (path === "/api/owner/registration-status" && method === "GET") {
         const count = await ownerCount();
         const publicRegistration = publicOwnerRegistrationEnabled();
-        const canRegister = publicRegistration && count < 5;
+        const pendingRow = await d1First(
+          db,
+          "SELECT COUNT(*) AS count FROM owner_registration_requests WHERE tenant_id = ? AND status = 'pending'",
+          tenantId,
+        );
         return json({
           publicRegistration,
+          approvalRequired: true,
           adminManaged: true,
-          inviteRequired: true,
-          canRegister,
+          inviteRequired: false,
+          canRegister: publicRegistration && count < 5,
           maxOwners: 5,
           activeCount: count,
           slotsLeft: Math.max(0, 5 - count),
           hasOwner: count > 0,
+          pendingCount: Number(pendingRow?.count ?? 0),
         }, 200, cors);
       }
 
@@ -920,18 +960,77 @@ export default {
         return json(result.body, result.status, cors);
       }
 
-      // 2d. Daftar Owner (publik) - default MATI; hanya aktif jika OWNER_PUBLIC_REGISTRATION="true".
-      if (path === "/api/owner/register" && method === "POST") {
+      // 2d. Permintaan pendaftaran publik. Pendaftar belum menjadi user/tenant
+      // member dan TIDAK mendapat token; Main Owner yang akan menyetujui.
+      if ((path === "/api/owner/register" || path === "/api/owner/register-request") && method === "POST") {
         if (!publicOwnerRegistrationEnabled()) {
-          return json({ error: "Pendaftaran publik Owner dinonaktifkan. Akun Owner hanya dibuat oleh Main Owner melalui menu Akun Owner." }, 403, cors);
+          return json({ error: "Pendaftaran publik dinonaktifkan. Hubungi Main Owner untuk mendapatkan akses." }, 403, cors);
         }
+        const secret = String(env.OWNER_SESSION_SECRET || "");
+        if (!secret) return json({ error: "Autentikasi belum dikonfigurasi." }, 500, cors);
         const body = await readJson(request);
-        const result = await registerOwnerAccount({
-          email: normalizeEmail(body.email),
-          password: String(body.password ?? ""),
-          name: String(body.name ?? "").trim(),
-        }, { allowWhenHasOwners: true });
-        return json(result.body, result.status, cors);
+        const email = normalizeEmail(body.email);
+        const username = normalizeUsername(body.username);
+        const password = String(body.password ?? "");
+        const name = String(body.name ?? "").trim();
+        if (!name) return json({ error: "Nama lengkap wajib diisi." }, 400, cors);
+        if (!validEmail(email)) return json({ error: "Format email tidak valid." }, 400, cors);
+        if (!username) return json({ error: "Username wajib diisi." }, 400, cors);
+        if (!validUsername(username)) {
+          return json({ error: "Username 3-32 karakter, hanya huruf kecil, angka, titik, garis bawah, atau strip." }, 400, cors);
+        }
+        if (password.length < 8) return json({ error: "Kata sandi minimal 8 karakter." }, 400, cors);
+
+        if ((await ownerCount()) >= 5) {
+          return json({ error: "Kuota akun aktif sudah penuh (maksimal 5 akun termasuk Main Owner). Hubungi Main Owner." }, 409, cors);
+        }
+        const existingAccount = await d1First(
+          db,
+          "SELECT id FROM users WHERE email = ? OR username = ?",
+          email,
+          username,
+        );
+        if (existingAccount) {
+          return json({ error: "Email atau username sudah terdaftar. Silakan masuk." }, 409, cors);
+        }
+        const pending = await d1First(
+          db,
+          `SELECT id FROM owner_registration_requests
+           WHERE tenant_id = ? AND status = 'pending' AND (email = ? OR username = ?)`,
+          tenantId, email, username,
+        );
+        if (pending) {
+          return json({ error: "Permintaan pendaftaran dengan email/username ini masih menunggu persetujuan Main Owner." }, 409, cors);
+        }
+
+        const now = Date.now();
+        const id = newId("reg-");
+        const passwordHash = await hashPassword(password);
+        try {
+          await d1Run(
+            db,
+            `INSERT INTO owner_registration_requests
+             (id, tenant_id, name, email, username, password_hash, requested_permissions, status, review_note, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, '[]', 'pending', '', ?, ?)`,
+            id, tenantId, name, email, username, passwordHash, now, now,
+          );
+        } catch (err) {
+          if (/UNIQUE/i.test(String(err?.message || err))) {
+            return json({ error: "Permintaan pendaftaran dengan email/username ini sudah ada." }, 409, cors);
+          }
+          throw err;
+        }
+        await d1Run(
+          db,
+          `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+           VALUES (?, ?, NULL, 'owner.registration_requested', ?, ?)`,
+          newId("log-"), tenantId, id, now,
+        );
+        return json({
+          ok: true,
+          status: "pending",
+          message: "Pendaftaran diterima. Menunggu persetujuan Main Owner sebelum dapat login.",
+        }, 201, cors);
       }
 
       // 3. Sesi Owner + logout pencabutan token
@@ -1233,6 +1332,139 @@ export default {
         return json(await ownerState(auth), 200, cors);
       }
 
+      // 3d. Permintaan pendaftaran publik: hanya Main Owner yang boleh melihat,
+      // menyetujui, atau menolak. Akun dibuat hanya saat persetujuan.
+      if (path === "/api/owner/registration-requests" && method === "GET") {
+        const { error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        const rows = await d1All(
+          db,
+          `SELECT id, name, email, username, requested_permissions, status, review_note,
+                  reviewed_at, created_at, updated_at
+           FROM owner_registration_requests WHERE tenant_id = ?
+           ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100`,
+          tenantId,
+        );
+        return json({
+          requests: rows.map((row) => ({
+            id: row.id,
+            name: row.name,
+            email: row.email,
+            username: row.username,
+            permissions: parsePermissions(row.requested_permissions),
+            status: row.status,
+            reviewNote: row.review_note || "",
+            reviewedAt: row.reviewed_at ?? null,
+            createdAt: row.created_at,
+            updatedAt: row.updated_at,
+          })),
+          pendingCount: rows.filter((row) => row.status === "pending").length,
+          activeCount: await ownerCount(),
+          maxOwners: 5,
+        }, 200, cors);
+      }
+
+      const registrationReviewMatch = path.match(/^\/api\/owner\/registration-requests\/([^/]+)\/(approve|reject)$/);
+      if (registrationReviewMatch && method === "POST") {
+        const { auth, error } = await requireMainOwner(request, env, tenantId);
+        if (error) return error;
+        const requestId = decodeURIComponent(registrationReviewMatch[1]);
+        const action = registrationReviewMatch[2];
+        const target = await d1First(
+          db,
+          "SELECT * FROM owner_registration_requests WHERE tenant_id = ? AND id = ?",
+          tenantId,
+          requestId,
+        );
+        if (!target) return json({ error: "Permintaan pendaftaran tidak ditemukan." }, 404, cors);
+        if (target.status !== "pending") {
+          return json({ error: "Permintaan ini sudah disetujui atau ditolak." }, 409, cors);
+        }
+        const body = await readJson(request);
+        const now = Date.now();
+
+        if (action === "reject") {
+          const note = String(body.note ?? "").trim().slice(0, 300);
+          const updated = await d1Run(
+            db,
+            `UPDATE owner_registration_requests
+             SET status = 'rejected', reviewed_by = ?, reviewed_at = ?, review_note = ?, updated_at = ?
+             WHERE id = ? AND tenant_id = ? AND status = 'pending'`,
+            auth.user.id, now, note, now, requestId, tenantId,
+          );
+          if (!updated.changes) return json({ error: "Permintaan sudah diproses." }, 409, cors);
+          await d1Run(
+            db,
+            `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+             VALUES (?, ?, ?, 'owner.registration_rejected', ?, ?)`,
+            newId("log-"), tenantId, auth.user.id, requestId, now,
+          );
+          return json({ ok: true, status: "rejected" }, 200, cors);
+        }
+
+        if ((await ownerCount()) >= 5) {
+          return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif). Nonaktifkan akun lain terlebih dahulu." }, 409, cors);
+        }
+        const permissions = sanitizePermissions(body.permissions);
+        const conflict = await d1First(
+          db,
+          "SELECT id FROM users WHERE email = ? OR username = ?",
+          target.email,
+          target.username,
+        );
+        if (conflict) {
+          return json({ error: "Email atau username sudah digunakan akun lain. Tolak permintaan ini atau minta data lain." }, 409, cors);
+        }
+
+        // Batch bersifat atomik di D1: trigger batas 5 dan unique index email
+        // memblokir persetujuan bersamaan yang melebihi kuota / menduplikat akun.
+        const userId = newId("usr-");
+        try {
+          await d1Batch(db, [
+            { sql: `INSERT INTO users (id, email, username, password_hash, name, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, 'active', ?)`,
+              params: [userId, target.email, target.username, target.password_hash, target.name, now] },
+            { sql: `INSERT INTO tenant_members (tenant_id, user_id, role, status, created_at, is_main, permissions)
+                    VALUES (?, ?, 'staff', 'active', ?, 0, ?)`,
+              params: [tenantId, userId, now, JSON.stringify(permissions)] },
+            { sql: `UPDATE owner_registration_requests
+                    SET status = 'approved', reviewed_by = ?, reviewed_at = ?, updated_at = ?
+                    WHERE id = ? AND tenant_id = ? AND status = 'pending'`,
+              params: [auth.user.id, now, now, requestId, tenantId] },
+            { sql: `INSERT INTO audit_logs (id, tenant_id, user_id, action, target, created_at)
+                    VALUES (?, ?, ?, 'owner.registration_approved', ?, ?)`,
+              params: [newId("log-"), tenantId, auth.user.id, userId, now] },
+          ]);
+        } catch (err) {
+          const message = String(err?.message || err);
+          if (/MAX_ACCOUNTS_REACHED/i.test(message)) {
+            return json({ error: "Kapasitas akun sudah penuh (maksimal 5 akun aktif). Nonaktifkan akun lain terlebih dahulu." }, 409, cors);
+          }
+          if (/UNIQUE/i.test(message)) {
+            const latest = await d1First(
+              db,
+              "SELECT status FROM owner_registration_requests WHERE tenant_id = ? AND id = ?",
+              tenantId, requestId,
+            );
+            if (latest?.status !== "pending") return json({ error: "Permintaan ini sudah diproses." }, 409, cors);
+            return json({ error: "Email atau username sudah digunakan akun lain." }, 409, cors);
+          }
+          throw err;
+        }
+        return json({
+          ok: true,
+          status: "approved",
+          account: {
+            id: userId,
+            email: target.email,
+            username: target.username,
+            name: target.name,
+            permissions,
+          },
+          state: await ownerState(auth),
+        }, 200, cors);
+      }
+
       if (path === "/api/owner/change-password" && method === "POST") {
         const auth = await requireOwner(request, env, tenantId);
         if (!auth) return unauthorized(cors);
@@ -1529,6 +1761,7 @@ export default {
         if (!auth) return unauthorized(cors);
         const denied = permissionError(auth, method, path, cors);
         if (denied) return denied;
+        if (!env.ASSETS) return r2UnavailableError(cors);
         const body = await readJson(request);
         const scopedKey = await putR2Asset(
           env,
@@ -2276,6 +2509,7 @@ export default {
         if (body.qrisImageBase64 && body.qrisImageContentType) {
           const ct = String(body.qrisImageContentType);
           if (!/^image\/(png|jpeg|jpg|webp)$/i.test(ct)) return json({ error: "Format QRIS harus PNG/JPG/WEBP." }, 400, cors);
+          if (!env.ASSETS) return r2UnavailableError(cors);
           const key = `tenants/${tenantId}/qris/qris-${Date.now()}`;
           const stored = await putR2Asset(env, tenantId, key, body.qrisImageBase64, ct);
           if (!stored) return json({ error: "Gagal menyimpan gambar QRIS. Pastikan ukuran <= 5MB." }, 400, cors);
@@ -2315,6 +2549,7 @@ export default {
         const phoneMatch = !order.customer_id && phone && normalizePhone(phone) === normalizePhone(order.phone);
         const guestMatch = order.customer_id ? false : phoneMatch;
         if (!owns && !guestMatch) return json({ error: "Anda tidak berhak mengunggah bukti untuk pesanan ini. Masuk ke akun yang sama atau gunakan nomor WhatsApp yang sesuai." }, 403, cors);
+        if (!env.ASSETS) return r2UnavailableError(cors);
 
         const stored = await putPrivateR2Asset(env, tenantId, `payments/${id}/proof-${Date.now()}`, b64, ct);
         if (!stored) return json({ error: "Gagal menyimpan bukti transfer. Pastikan ukuran <= 5MB." }, 400, cors);
@@ -2336,6 +2571,7 @@ export default {
         const id = rawId(decodeURIComponent(match[1]));
         const order = await d1First(db, "SELECT * FROM orders WHERE tenant_id=? AND id=?", tenantId, id);
         if (!order || !order.payment_proof_key) return json({ error: "Bukti transfer tidak ditemukan." }, 404, cors);
+        if (!env.ASSETS) return r2UnavailableError(cors);
         const obj = await getPrivateR2Asset(env, tenantId, order.payment_proof_key);
         if (!obj) return json({ error: "File bukti transfer tidak ditemukan." }, 404, cors);
         return new Response(obj.body, { headers: { "Content-Type": obj.httpMetadata?.contentType || "application/octet-stream", "Cache-Control": "no-store", ...cors } });
