@@ -1,4 +1,7 @@
 # Sampaharu Coffee — Web Frontend
+login laman owner
+email: adminowner@gmail.com
+pass: admin12345678
 
 Prototype frontend Sampaharu Coffee berbasis **React + Vite + TypeScript**, dibuat dari desain Pen.dev yang sudah ada.
 
