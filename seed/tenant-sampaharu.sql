@@ -42,7 +42,7 @@ INSERT OR IGNORE INTO tenant_settings (
   'sampaharu',
   'Sampaharu Coffee',
   '',
-  '082313743980',
+  '087749501407',
   '07.00 - 21.00 WIB',
   'Buka',
   'dummy',

@@ -28,7 +28,7 @@ services:
       - key: PAYMENT_MODE
         value: dummy
       - key: VITE_WHATSAPP_NUMBER
-        value: 082313743980
+        value: 087749501407
 
       # Nilai rahasia tidak ditulis di file ini. Render akan meminta saat setup.
       - key: CORS_ORIGIN

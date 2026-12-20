@@ -389,7 +389,7 @@ function seedDatabase() {
 
 seedDatabase();
 
-const whatsappNumber = process.env.VITE_WHATSAPP_NUMBER || "082313743980";
+const whatsappNumber = process.env.VITE_WHATSAPP_NUMBER || "087749501407";
 const paymentMode = process.env.PAYMENT_MODE || "dummy";
 
 // Autentikasi Owner. Jika OWNER_PASSWORD kosong, server berjalan dalam mode demo lokal.
